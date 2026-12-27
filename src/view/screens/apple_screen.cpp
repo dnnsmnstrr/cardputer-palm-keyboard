@@ -271,7 +271,7 @@ void AppleScreen::build_content(lv_obj_t* content) {
     help_ = lv_label_create(content);
     const lv_font_t* title_font = assets().load_standard_font(16);
     const lv_font_t* body_font = assets().load_standard_font(14, app::StandardFontWeight::Regular);
-    const lv_font_t* help_font = assets().load_standard_font(12, app::StandardFontWeight::Regular);
+    const lv_font_t* help_font = assets().load_standard_font(11, app::StandardFontWeight::Regular);
     lv_obj_set_style_text_font(title_, title_font ? title_font : &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_font(detail_, body_font ? body_font : &lv_font_montserrat_14, 0);
     const lv_font_t* ta_font = body_font ? body_font : &lv_font_montserrat_14;
@@ -908,10 +908,15 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(title_, "%s  %s  [%u/%u]", layer_actions_ ? "ACTION" : (layer_fn_ ? "FN" : "BASE"), label.c_str(),
                           static_cast<unsigned>(index_ + 1), static_cast<unsigned>(settings_.key_order.size()));
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
-    const std::string modes = std::string("Bridge: ") + (bridge_running_ ? "ON" : "OFF") +
-                              "  S:" + settings_.shift_mode + " F:" + settings_.fn_mode +
-                              "\nF find  T test  C/L calib  B bridge";
-    lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
+    const std::string line1 = status_.empty()
+                                  ? (std::string("Bridge: ") + (bridge_running_ ? "ON" : "OFF") +
+                                     "  Shift: " + settings_.shift_mode +
+                                     "  Fn: " + settings_.fn_mode)
+                                  : status_;
+    const std::string modes = line1 +
+                              "\nF Find  T Test  C Calib  L Learn+  B Bridge"
+                              "\nTab Layer  X Action  M Shift  N Fn  R Reload  Ent Save";
+    lv_label_set_text(help_, modes.c_str());
 }
 
 } // namespace screen
