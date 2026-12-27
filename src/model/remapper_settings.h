@@ -13,7 +13,7 @@ struct RemapperSettings {
     std::map<std::string, std::string> actions;
     std::string shift_mode = "oneshot";
     std::string fn_mode = "oneshot";
-    int match_limit_us = 45;
+    int match_limit_us = 30;
     int repeat_guard_ms = 150;
 
     static RemapperSettings defaults();

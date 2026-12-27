@@ -140,7 +140,7 @@ def live(args, templates, config):
     fn = dict(config.items("fn")) if config.has_section("fn") else {}
     actions = dict(config.items("actions")) if config.has_section("actions") else {}
     options = dict(config.items("options")) if config.has_section("options") else {}
-    limit_us = float(options.get("match_limit_us", "45"))
+    limit_us = float(options.get("match_limit_us", "30"))
     guard = int(options.get("repeat_guard_ms", "150")) / 1000
     shift_mode, fn_mode = options.get("shift_mode", "oneshot"), options.get("fn_mode", "oneshot")
     key_codes = {name: getattr(ecodes, name) for name in dir(ecodes) if name.startswith("KEY_")}
@@ -202,11 +202,11 @@ def live(args, templates, config):
                     for code in codes:
                         ui.write(ecodes.EV_KEY, code, 1)
                         ui.syn()
-                        time.sleep(0.004)
+                        time.sleep(0.012)
                     for code in reversed(codes):
                         ui.write(ecodes.EV_KEY, code, 0)
                         ui.syn()
-                        time.sleep(0.004)
+                        time.sleep(0.012)
         elif value.startswith("KEY_"):
             emit(key_codes.get(value, 0))
 
@@ -228,7 +228,7 @@ def live(args, templates, config):
             fn = dict(new_cfg.items("fn")) if new_cfg.has_section("fn") else {}
             actions = dict(new_cfg.items("actions")) if new_cfg.has_section("actions") else {}
             options = dict(new_cfg.items("options")) if new_cfg.has_section("options") else {}
-            limit_us = float(options.get("match_limit_us", "45"))
+            limit_us = float(options.get("match_limit_us", "30"))
             guard = int(options.get("repeat_guard_ms", "150")) / 1000
             shift_mode = options.get("shift_mode", "oneshot")
             fn_mode = options.get("fn_mode", "oneshot")
@@ -315,6 +315,8 @@ def live(args, templates, config):
                 except Exception:
                     pass
                 print(f"calib seq={calib_seq} widths={list(pulse_widths)}", flush=True)
+            return
+        if is_release_or_glued(pulse_widths):
             return
         label, error = match(tuple(pulse_widths), templates, limit_us)
         if label is None:
@@ -488,7 +490,7 @@ def main() -> int:
     parser.add_argument("--capture-log", type=Path)
     args = parser.parse_args()
     config, templates = load_config(args.config), load_templates(args.templates)
-    limit = float(config.get("options", "match_limit_us", fallback="45"))
+    limit = float(config.get("options", "match_limit_us", fallback="30"))
     if args.replay:
         return replay(args.replay, templates, limit)
     live(args, templates, config)
