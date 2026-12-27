@@ -58,7 +58,7 @@ RemapperSettings RemapperSettings::defaults() {
     const std::vector<std::pair<std::string, std::string>> fn = {
         {"Q", "KEY_1"}, {"W", "KEY_2"}, {"E", "KEY_3"}, {"R", "KEY_4"}, {"T", "KEY_5"},
         {"Z", "KEY_6"}, {"U", "KEY_7"}, {"I", "KEY_8"}, {"O", "KEY_9"}, {"P", "KEY_0"},
-        {"Ü", "KEY_RIGHTBRACE"}, {"Left", "KEY_HOME"}, {"Down", "KEY_PAGEDOWN"},
+        {"Ü", "KEY_RIGHTBRACE"}, {"C", "KEY_ESC"}, {"Left", "KEY_HOME"}, {"Down", "KEY_PAGEDOWN"},
         {"Right", "KEY_END"}, {"Up", "KEY_PAGEUP"}
     };
     for (const auto& entry : fn) {

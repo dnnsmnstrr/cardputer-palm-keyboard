@@ -659,7 +659,7 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
             "KEY_J", "KEY_K", "KEY_L", "KEY_M", "KEY_N", "KEY_O", "KEY_P", "KEY_Q", "KEY_R", "KEY_S",
             "KEY_T", "KEY_U", "KEY_V", "KEY_W", "KEY_X", "KEY_Y", "KEY_Z", "KEY_1", "KEY_2", "KEY_3",
             "KEY_4", "KEY_5", "KEY_6", "KEY_7", "KEY_8", "KEY_9", "KEY_0", "KEY_SPACE", "KEY_ENTER",
-            "KEY_TAB", "KEY_BACKSPACE", "KEY_LEFT", "KEY_DOWN", "KEY_UP", "KEY_RIGHT", "KEY_HOME", "KEY_END",
+            "KEY_TAB", "KEY_BACKSPACE", "KEY_ESC", "KEY_LEFT", "KEY_DOWN", "KEY_UP", "KEY_RIGHT", "KEY_HOME", "KEY_END",
             "KEY_PAGEUP", "KEY_PAGEDOWN", "KEY_DELETE", "KEY_EQUAL", "KEY_RIGHTBRACE", "KEY_MINUS", "KEY_COMMA", "KEY_DOT",
             "chord:KEY_LEFTCTRL+KEY_C", "chord:KEY_LEFTCTRL+KEY_V", "chord:KEY_LEFTCTRL+KEY_X",
             "chord:KEY_LEFTCTRL+KEY_Z", "chord:KEY_LEFTMETA+KEY_E", "chord:KEY_LEFTMETA+KEY_SPACE"
