@@ -255,9 +255,51 @@ def live(args, templates, config):
     shift_latched = fn_latched = False
     state_seq = 0
 
+    def find_m5ioe1_chip() -> str | None:
+        for p in sorted(Path("/sys/bus/i2c/devices/1-004f").glob("gpiochip*")):
+            return p.name
+        return None
+
+    led_chip = find_m5ioe1_chip() if shutil.which("gpioset") else None
+    led_procs: dict[int, subprocess.Popen] = {}
+    led_state: dict[int, bool] = {}
+
+    def set_hw_led(line: int, on: bool):
+        if not led_chip:
+            return
+        if led_state.get(line) == on:
+            return
+        led_state[line] = on
+        proc = led_procs.pop(line, None)
+        if proc is not None:
+            try:
+                proc.terminate()
+                proc.wait(timeout=0.5)
+            except Exception:
+                pass
+        try:
+            if on:
+                # Active-low LEDs on m5ioe1: line 7 = Shift/CapsLock, line 8 = Fn
+                led_procs[line] = subprocess.Popen(
+                    ["gpioset", "-c", led_chip, f"{line}=0"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            else:
+                subprocess.run(
+                    ["gpioset", "-c", led_chip, "-t", "10ms,0", f"{line}=1"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=1,
+                )
+        except Exception:
+            pass
+
     def publish_state(last_mod: str = ""):
         nonlocal state_seq
         state_seq += 1
+        set_hw_led(7, shift_latched)
+        set_hw_led(8, fn_latched)
         try:
             STATE_PATH.write_text(json.dumps({
                 "shift": shift_latched,
@@ -586,6 +628,8 @@ def live(args, templates, config):
         if emit_thread is not None:
             emit_queue.put(None)
             emit_thread.join(timeout=1)
+        set_hw_led(7, False)
+        set_hw_led(8, False)
         if ui is not None:
             ui.close()
         if alias_redirected and old_alias_target is not None:
