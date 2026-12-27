@@ -19,7 +19,7 @@
 namespace screen {
 namespace {
 
-constexpr size_t kCalibTargetTaps = 3;
+constexpr size_t kCalibTargetTaps = 5;
 constexpr uint32_t kCalibAdvancePauseMs = 900;
 constexpr const char* kCalibCmdPath = "/tmp/palm-ir-calib-cmd.json";
 constexpr const char* kCalibEventsPath = "/tmp/palm-ir-calib-events.jsonl";
