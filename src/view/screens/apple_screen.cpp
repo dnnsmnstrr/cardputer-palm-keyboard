@@ -27,10 +27,13 @@ void AppleScreen::build_content(lv_obj_t* content) {
     detail_ = lv_label_create(content);
     test_area_ = lv_textarea_create(content);
     help_ = lv_label_create(content);
-    lv_obj_set_style_text_font(title_, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_font(detail_, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_font(test_area_, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_font(help_, &lv_font_montserrat_12, 0);
+    const lv_font_t* title_font = assets().load_standard_font(16);
+    const lv_font_t* body_font = assets().load_standard_font(14, app::StandardFontWeight::Regular);
+    const lv_font_t* help_font = assets().load_standard_font(12, app::StandardFontWeight::Regular);
+    lv_obj_set_style_text_font(title_, title_font ? title_font : &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_font(detail_, body_font ? body_font : &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(test_area_, body_font ? body_font : &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(help_, help_font ? help_font : &lv_font_montserrat_12, 0);
     lv_obj_set_width(title_, LV_PCT(100));
     lv_obj_set_width(detail_, LV_PCT(100));
     lv_obj_set_size(test_area_, LV_PCT(100), 62);
