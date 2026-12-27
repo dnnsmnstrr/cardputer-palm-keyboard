@@ -7,6 +7,7 @@ import argparse
 import configparser
 import json
 import os
+import select
 import signal
 import shutil
 import subprocess
@@ -75,14 +76,14 @@ def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | No
 
 def parse_lines(lines) -> list[Burst]:
     bursts, widths = [], []
-    first_fall = last_fall = pending_fall = None
+    first_fall = last_fall = pending_fall = last_rise = None
 
     def finish():
-        nonlocal widths, first_fall, last_fall, pending_fall
+        nonlocal widths, first_fall, last_fall, pending_fall, last_rise
         if widths and first_fall is not None:
             bursts.append(Burst(first_fall, tuple(widths)))
         widths = []
-        first_fall = last_fall = pending_fall = None
+        first_fall = last_fall = pending_fall = last_rise = None
 
     for line in lines:
         parts = line.split()
@@ -94,9 +95,12 @@ def parse_lines(lines) -> list[Burst]:
                 finish()
             if first_fall is None:
                 first_fall = timestamp
+            if last_rise is not None:
+                widths.append(round((timestamp - last_rise) * 1_000_000))
             last_fall = pending_fall = timestamp
         elif parts[1] == "rising" and pending_fall is not None:
             widths.append(round((timestamp - pending_fall) * 1_000_000))
+            last_rise = timestamp
             pending_fall = None
     finish()
     return bursts
@@ -142,7 +146,7 @@ def live(args, templates, config):
     alias = Path("/dev/input/by-path/platform-3f804000.i2c-event")
     old_alias_target = None
     alias_redirected = False
-    widths, first_fall, last_fall, pending_fall = [], None, None, None
+    widths, first_fall, last_fall, pending_fall, last_rise = [], None, None, None, None
     last_emit = {}
     shift_latched = fn_latched = False
 
@@ -269,7 +273,20 @@ def live(args, templates, config):
         signal.signal(signal.SIGTERM, terminate_as_interrupt)
         print("GPIO13 listening; Fn and Shift use one-shot modifiers", flush=True)
         assert process.stdout is not None
-        for line in process.stdout:
+        stdout_fd = process.stdout.fileno()
+        while True:
+            timeout = 0.025 if widths else 0.5
+            ready, _, _ = select.select([stdout_fd], [], [], timeout)
+            if not ready:
+                if widths:
+                    classify(first_fall, widths)
+                    widths, first_fall, last_fall, pending_fall, last_rise = [], None, None, None, None
+                if process.poll() is not None:
+                    break
+                continue
+            line = process.stdout.readline()
+            if not line:
+                break
             if capture_file:
                 capture_file.write(line)
             parts = line.split()
@@ -279,12 +296,15 @@ def live(args, templates, config):
             if parts[1] == "falling":
                 if last_fall is not None and timestamp - last_fall > 0.02:
                     classify(first_fall, widths)
-                    widths, first_fall = [], None
+                    widths, first_fall, last_rise = [], None, None
                 if first_fall is None:
                     first_fall = timestamp
+                if last_rise is not None:
+                    widths.append(round((timestamp - last_rise) * 1_000_000))
                 pending_fall = last_fall = timestamp
             elif parts[1] == "rising" and pending_fall is not None:
                 widths.append(round((timestamp - pending_fall) * 1_000_000))
+                last_rise = timestamp
                 pending_fall = None
     except KeyboardInterrupt:
         pass

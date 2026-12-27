@@ -3,6 +3,7 @@
 #include "remapper_settings.h"
 #include "asset_manager.h"
 #include "bindings.h"
+#include "linux_input.h"
 
 #include <algorithm>
 #include <string>
@@ -24,15 +25,23 @@ void AppleScreen::build_content(lv_obj_t* content) {
 
     title_ = lv_label_create(content);
     detail_ = lv_label_create(content);
+    test_area_ = lv_textarea_create(content);
     help_ = lv_label_create(content);
     lv_obj_set_style_text_font(title_, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_font(detail_, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(test_area_, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_font(help_, &lv_font_montserrat_12, 0);
     lv_obj_set_width(title_, LV_PCT(100));
     lv_obj_set_width(detail_, LV_PCT(100));
+    lv_obj_set_size(test_area_, LV_PCT(100), 62);
     lv_obj_set_width(help_, LV_PCT(100));
     lv_label_set_long_mode(title_, LV_LABEL_LONG_DOT);
     lv_label_set_long_mode(detail_, LV_LABEL_LONG_DOT);
+    lv_textarea_set_placeholder_text(test_area_, "Press any key to test...");
+    lv_textarea_set_max_length(test_area_, 256);
+    lv_obj_set_style_pad_all(test_area_, 4, 0);
+    lv_obj_add_state(test_area_, LV_STATE_FOCUSED);
+    lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
     reactive::bind_theme(title_, view_model().dark_mode_subject(), reactive::ThemeRole::Text);
     reactive::bind_theme(detail_, view_model().dark_mode_subject(), reactive::ThemeRole::Text);
     reactive::bind_theme(help_, view_model().dark_mode_subject(), reactive::ThemeRole::Text);
@@ -41,6 +50,44 @@ void AppleScreen::build_content(lv_obj_t* content) {
 
 bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
     if (long_pressed) return false;
+    if (test_mode_) {
+        if (key == LV_KEY_ESC) {
+            test_mode_ = false;
+            refresh();
+            return true;
+        }
+        ++test_event_count_;
+        last_key_name_ = platform::describe_key(key);
+        if (test_area_) {
+            if (key == LV_KEY_BACKSPACE) {
+                lv_textarea_delete_char(test_area_);
+            } else if (key == platform::kKeyDelete) {
+                lv_textarea_delete_char_forward(test_area_);
+            } else if (key == LV_KEY_LEFT) {
+                lv_textarea_cursor_left(test_area_);
+            } else if (key == LV_KEY_RIGHT) {
+                lv_textarea_cursor_right(test_area_);
+            } else if (key == LV_KEY_UP) {
+                lv_textarea_cursor_up(test_area_);
+            } else if (key == LV_KEY_DOWN) {
+                lv_textarea_cursor_down(test_area_);
+            } else if (key == LV_KEY_ENTER || key == '\n') {
+                lv_textarea_add_char(test_area_, '\n');
+            } else if (key == '\t') {
+                lv_textarea_add_text(test_area_, "  ");
+            } else if (key >= 32 && key <= 126) {
+                lv_textarea_add_char(test_area_, static_cast<char>(key));
+            }
+        }
+        refresh();
+        return true;
+    }
+
+    if (key == 't') {
+        test_mode_ = true;
+        refresh();
+        return true;
+    }
     if (key == LV_KEY_UP || key == 'w') {
         index_ = (index_ + settings_.key_order.size() - 1) % settings_.key_order.size();
     } else if (key == LV_KEY_DOWN || key == 's') {
@@ -91,6 +138,21 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
 
 void AppleScreen::refresh() {
     if (!title_ || settings_.key_order.empty()) return;
+    if (test_mode_) {
+        lv_obj_remove_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
+        lv_label_set_text(title_, "TEST INPUT  (ESC back)");
+        if (test_event_count_ == 0) {
+            lv_label_set_text(detail_, "Last: (waiting for input)");
+        } else {
+            lv_label_set_text_fmt(detail_, "Last: %s  (#%u)",
+                                  last_key_name_.c_str(),
+                                  static_cast<unsigned>(test_event_count_));
+        }
+        lv_label_set_text(help_, "Type to test  Arrows move cursor  ESC back");
+        return;
+    }
+
+    lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
     const auto& label = settings_.key_order[index_];
     const auto& table = layer_actions_ ? settings_.actions : (layer_fn_ ? settings_.fn : settings_.base);
     const auto found = table.find(label);
@@ -98,7 +160,7 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(title_, "%s  %s  [%u/%u]", layer_actions_ ? "ACTION" : (layer_fn_ ? "FN" : "BASE"), label.c_str(),
                           static_cast<unsigned>(index_ + 1), static_cast<unsigned>(settings_.key_order.size()));
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
-    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  arrows browse/edit  Enter save  X action";
+    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  arrows browse/edit  Enter save  T test";
     lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
 }
 

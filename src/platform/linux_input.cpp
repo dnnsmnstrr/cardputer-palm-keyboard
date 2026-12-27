@@ -228,6 +228,31 @@ uint32_t map_evdev_key(uint16_t code) {
         case KEY_SEMICOLON: return ';';
         case KEY_APOSTROPHE: return '\'';
         case KEY_BACKSLASH: return '\\';
+        case KEY_LEFTBRACE: return '[';
+        case KEY_RIGHTBRACE: return ']';
+        case KEY_SLASH: return '/';
+        case KEY_GRAVE: return '`';
+        case KEY_DELETE: return kKeyDelete;
+        case KEY_HOME: return kKeyHome;
+        case KEY_END: return kKeyEnd;
+        case KEY_PAGEUP: return kKeyPageUp;
+        case KEY_PAGEDOWN: return kKeyPageDown;
+        case KEY_LEFTSHIFT:
+        case KEY_RIGHTSHIFT:
+            return kKeyShift;
+        case KEY_LEFTCTRL:
+        case KEY_RIGHTCTRL:
+            return kKeyCtrl;
+        case KEY_LEFTALT:
+        case KEY_RIGHTALT:
+            return kKeyAlt;
+        case KEY_LEFTMETA:
+        case KEY_RIGHTMETA:
+            return kKeyMeta;
+        case KEY_CAPSLOCK:
+            return kKeyCapsLock;
+        case KEY_FN:
+            return kKeyFn;
         case KEY_SYSRQ:
             return kKeyPrintScreen;
         case KEY_HELP:
@@ -442,10 +467,44 @@ const char* describe_key(uint32_t key) {
             return "Left";
         case LV_KEY_RIGHT:
             return "Right";
+        case LV_KEY_UP:
+            return "Up";
+        case LV_KEY_DOWN:
+            return "Down";
+        case LV_KEY_ENTER:
+            return "Enter";
+        case LV_KEY_BACKSPACE:
+            return "Backspace";
+        case '\t':
+            return "Tab";
+        case ' ':
+            return "Space";
         case kKeyPrintScreen:
             return "PrintScreen";
         case kKeyHelp:
             return "Help";
+        case kKeyDelete:
+            return "Delete";
+        case kKeyHome:
+            return "Home";
+        case kKeyEnd:
+            return "End";
+        case kKeyPageUp:
+            return "PgUp";
+        case kKeyPageDown:
+            return "PgDn";
+        case kKeyShift:
+            return "Shift";
+        case kKeyCtrl:
+            return "Ctrl";
+        case kKeyAlt:
+            return "Alt";
+        case kKeyMeta:
+            return "Meta";
+        case kKeyCapsLock:
+            return "CapsLock";
+        case kKeyFn:
+            return "Fn";
         default:
             break;
     }

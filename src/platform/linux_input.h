@@ -11,6 +11,17 @@ constexpr size_t kNavKeyCount = 5;
 constexpr uint32_t kSpecialKeyBase = 0x200000U;
 constexpr uint32_t kKeyPrintScreen = kSpecialKeyBase | 18U;
 constexpr uint32_t kKeyHelp = kSpecialKeyBase | 19U;
+constexpr uint32_t kKeyDelete = kSpecialKeyBase | 20U;
+constexpr uint32_t kKeyHome = kSpecialKeyBase | 21U;
+constexpr uint32_t kKeyEnd = kSpecialKeyBase | 22U;
+constexpr uint32_t kKeyPageUp = kSpecialKeyBase | 23U;
+constexpr uint32_t kKeyPageDown = kSpecialKeyBase | 24U;
+constexpr uint32_t kKeyShift = kSpecialKeyBase | 25U;
+constexpr uint32_t kKeyCtrl = kSpecialKeyBase | 26U;
+constexpr uint32_t kKeyAlt = kSpecialKeyBase | 27U;
+constexpr uint32_t kKeyMeta = kSpecialKeyBase | 28U;
+constexpr uint32_t kKeyCapsLock = kSpecialKeyBase | 29U;
+constexpr uint32_t kKeyFn = kSpecialKeyBase | 30U;
 
 using KeyReleaseListener = void (*)(uint32_t key, const char* key_name, void* user_data);
 using GlobalKeyListener = bool (*)(uint32_t key,
