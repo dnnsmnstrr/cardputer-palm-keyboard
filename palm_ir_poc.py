@@ -163,10 +163,13 @@ def match(
     ranked = sorted((sc, label, idx) for label, (sc, idx) in best_per_label.items())
     score, label, idx = ranked[0]
     second_score = ranked[1][0] if len(ranked) > 1 else float("inf")
-    max_score = max(4.5, limit_us / 5.5)
+    # Short 3-5 element templates (0-1 middle pulse) are much easier for release noise
+    # to hit accidentally, so require a tighter score on them than on longer bursts.
+    matched_len = len(templates[label][idx])
+    max_score = 3.5 if matched_len <= 5 else max(4.5, limit_us / 5.5)
     if score > max_score:
         return None, score, second_score, -1
-    if score > 2.0 and (second_score - score) < 1.2:
+    if score > 1.8 and (second_score - score) < 1.2:
         return None, score, second_score, -1
     return label, score, second_score, idx
 
