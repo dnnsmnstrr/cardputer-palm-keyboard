@@ -261,6 +261,21 @@ def live(args, templates, config):
         except Exception:
             pass
 
+    def is_release_or_glued(pulse_widths: list[int]) -> bool:
+        if len(pulse_widths) < 3 or sum(pulse_widths) > 6500:
+            return True
+        # Palm keyboard universal key-release ("all keys up") burst (~9 elements)
+        if len(pulse_widths) == 9:
+            release_refs = (
+                (545, 574, 91, 1560, 93, 536, 396, 945, 363),
+                (545, 574, 91, 1513, 174, 503, 395, 949, 363),
+                (522, 575, 89, 1252, 91, 845, 396, 942, 364),
+            )
+            for ref in release_refs:
+                if sum(abs(a - b) for a, b in zip(pulse_widths, ref)) / 9 <= 45:
+                    return True
+        return False
+
     def classify(start, pulse_widths):
         nonlocal shift_latched, fn_latched, calib_last_capture
         if start is None or not pulse_widths:
@@ -272,7 +287,9 @@ def live(args, templates, config):
             now = time.monotonic()
             if now < calib_ignore_until:
                 return
-            if len(pulse_widths) >= 3 and (now - calib_last_capture) >= 0.45:
+            if is_release_or_glued(pulse_widths):
+                return
+            if (now - calib_last_capture) >= 0.65:
                 calib_last_capture = now
                 record = {"seq": calib_seq, "ts": round(now, 3), "widths": list(pulse_widths)}
                 try:
@@ -379,7 +396,7 @@ def live(args, templates, config):
         assert process.stdout is not None
         stdout_fd = process.stdout.fileno()
         while True:
-            timeout = 0.025 if widths else 0.5
+            timeout = 0.025 if widths else 0.05
             ready, _, _ = select.select([stdout_fd], [], [], timeout)
             if not ready:
                 if widths:

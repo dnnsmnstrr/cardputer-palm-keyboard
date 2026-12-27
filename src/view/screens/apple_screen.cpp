@@ -336,15 +336,16 @@ void AppleScreen::poll_calibration() {
     if (!in) return;
 
     std::string line;
-    size_t line_no = 0;
+    size_t matching_index = 0;
     bool updated = false;
-    const std::string seq_token = "\"seq\": " + std::to_string(calib_seq_);
-    const std::string seq_token_compact = "\"seq\":" + std::to_string(calib_seq_);
+    const std::string seq_token = "\"seq\": " + std::to_string(calib_seq_) + ",";
+    const std::string seq_token_compact = "\"seq\":" + std::to_string(calib_seq_) + ",";
     while (std::getline(in, line)) {
-        if (line_no++ < calib_lines_read_) continue;
-        calib_lines_read_ = line_no;
         if (line.find(seq_token) == std::string::npos &&
             line.find(seq_token_compact) == std::string::npos) {
+            continue;
+        }
+        if (matching_index++ < calib_current_taps_.size()) {
             continue;
         }
         const auto wpos = line.find("\"widths\"");
