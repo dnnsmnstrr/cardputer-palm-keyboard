@@ -26,7 +26,7 @@ private:
     void handle_key_release(uint32_t key) override;
     void refresh();
 
-    void start_calibration();
+    void start_calibration(bool append_mode);
     void stop_calibration(bool save_results);
     void begin_calib_key();
     void poll_calibration();
@@ -46,6 +46,7 @@ private:
     bool layer_actions_{false};
     bool test_mode_{false};
     bool calib_mode_{false};
+    bool calib_append_mode_{false};
     bool saved_{false};
     bool palm_shift_latched_{false};
     bool palm_fn_latched_{false};

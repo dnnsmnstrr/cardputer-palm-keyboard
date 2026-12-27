@@ -137,6 +137,45 @@ std::vector<int> median_template(const std::vector<std::vector<int>>& taps) {
     return med;
 }
 
+std::vector<std::vector<int>> cluster_templates(const std::vector<std::vector<int>>& taps) {
+    std::vector<std::vector<std::vector<int>>> clusters;
+    for (const auto& tap : taps) {
+        bool placed = false;
+        for (auto& cluster : clusters) {
+            const auto& ref = cluster.front();
+            if (ref.size() == tap.size()) {
+                long diff = 0;
+                for (size_t i = 0; i < ref.size(); ++i) {
+                    diff += std::abs(ref[i] - tap[i]);
+                }
+                if (diff / static_cast<long>(ref.size()) <= 45) {
+                    cluster.push_back(tap);
+                    placed = true;
+                    break;
+                }
+            }
+        }
+        if (!placed) {
+            clusters.push_back({tap});
+        }
+    }
+    std::vector<std::vector<int>> out;
+    for (const auto& cluster : clusters) {
+        auto med = median_template(cluster);
+        if (!med.empty()) out.push_back(std::move(med));
+    }
+    return out;
+}
+
+bool is_near_duplicate(const std::vector<int>& a, const std::vector<int>& b) {
+    if (a.size() != b.size() || a.empty()) return false;
+    long diff = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        diff += std::abs(a[i] - b[i]);
+    }
+    return (diff / static_cast<long>(a.size())) <= 15;
+}
+
 std::string format_burst_summary(const std::vector<int>& widths) {
     if (widths.empty()) return "";
     const size_t pulses = (widths.size() + 1) / 2;
@@ -222,8 +261,9 @@ void AppleScreen::begin_calib_key() {
     write_calib_cmd("capture");
 }
 
-void AppleScreen::start_calibration() {
+void AppleScreen::start_calibration(bool append_mode) {
     calib_mode_ = true;
+    calib_append_mode_ = append_mode;
     test_mode_ = false;
     calib_results_.clear();
     status_.clear();
@@ -268,7 +308,23 @@ bool AppleScreen::save_calibrated_templates(std::string* error) {
         merged[entry.first] = std::move(entry.second);
     }
     for (const auto& entry : calib_results_) {
-        merged[entry.first] = entry.second;
+        if (calib_append_mode_) {
+            auto& existing = merged[entry.first];
+            for (const auto& sample : entry.second) {
+                bool dup = false;
+                for (const auto& prev : existing) {
+                    if (is_near_duplicate(prev, sample)) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    existing.push_back(sample);
+                }
+            }
+        } else {
+            merged[entry.first] = entry.second;
+        }
     }
 
     const auto fs_path = std::filesystem::path(user_path);
@@ -358,11 +414,23 @@ void AppleScreen::poll_calibration() {
             calib_last_burst_ = format_burst_summary(widths);
             updated = true;
             if (calib_current_taps_.size() >= kCalibTargetTaps) {
-                const auto med = median_template(calib_current_taps_);
                 std::string finished_label;
-                if (!med.empty() && index_ < settings_.key_order.size()) {
+                if (index_ < settings_.key_order.size()) {
                     finished_label = settings_.key_order[index_];
-                    calib_results_[finished_label] = {med};
+                    if (calib_append_mode_) {
+                        auto samples = cluster_templates(calib_current_taps_);
+                        if (!samples.empty()) {
+                            auto& dst = calib_results_[finished_label];
+                            for (auto& s : samples) {
+                                dst.push_back(std::move(s));
+                            }
+                        }
+                    } else {
+                        const auto med = median_template(calib_current_taps_);
+                        if (!med.empty()) {
+                            calib_results_[finished_label] = {med};
+                        }
+                    }
                 }
                 if (index_ + 1 < settings_.key_order.size()) {
                     ++index_;
@@ -515,6 +583,11 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
             refresh();
             return true;
         }
+        if (key == '\t') {
+            calib_append_mode_ = !calib_append_mode_;
+            refresh();
+            return true;
+        }
         return true;
     }
 
@@ -531,7 +604,11 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
         return true;
     }
     if (lower == 'c') {
-        start_calibration();
+        start_calibration(false);
+        return true;
+    }
+    if (lower == 'l') {
+        start_calibration(true);
         return true;
     }
     if (key == LV_KEY_UP || lower == 'w') {
@@ -616,16 +693,18 @@ void AppleScreen::refresh() {
 
     if (calib_mode_) {
         const auto& label = settings_.key_order[index_];
-        lv_label_set_text_fmt(title_, "CALIB  %s  [%u/%u] (%u done)",
+        lv_label_set_text_fmt(title_, "%s  %s  [%u/%u] (%u done)",
+                              calib_append_mode_ ? "LEARN+" : "CALIB",
                               label.c_str(),
                               static_cast<unsigned>(index_ + 1),
                               static_cast<unsigned>(settings_.key_order.size()),
                               static_cast<unsigned>(calib_results_.size()));
         if (calib_pause_until_ != 0) {
-            lv_label_set_text_fmt(detail_, "Saved %s!  Get ready for %s...",
+            lv_label_set_text_fmt(detail_, "%s %s!  Next: %s...",
+                                  calib_append_mode_ ? "Added" : "Saved",
                                   calib_saved_key_.c_str(),
                                   label.c_str());
-            lv_label_set_text(help_, "Pause — release previous key\nUp/Down skip  R redo  Enter save  ESC exit");
+            lv_label_set_text(help_, "Pause — release previous key\nTab add/replace  Enter save  ESC exit");
             return;
         }
         std::string dots;
@@ -639,9 +718,9 @@ void AppleScreen::refresh() {
                               static_cast<unsigned>(calib_current_taps_.size()),
                               static_cast<unsigned>(kCalibTargetTaps));
         const std::string line1 = calib_last_burst_.empty()
-                                      ? "Aim Palm IR at Cardputer & tap"
+                                      ? (calib_append_mode_ ? "Add mode: appends to existing" : "Replace mode: overwrites key")
                                       : ("Last: " + calib_last_burst_);
-        const std::string help_text = line1 + "\nUp/Down skip  R redo  Enter save  ESC exit";
+        const std::string help_text = line1 + "\nTab mode  Up/Dn skip  Enter save  ESC";
         lv_label_set_text(help_, help_text.c_str());
         return;
     }
@@ -653,7 +732,7 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(title_, "%s  %s  [%u/%u]", layer_actions_ ? "ACTION" : (layer_fn_ ? "FN" : "BASE"), label.c_str(),
                           static_cast<unsigned>(index_ + 1), static_cast<unsigned>(settings_.key_order.size()));
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
-    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  Enter save  T test  C calib";
+    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  T test  C calib  L learn+";
     lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
 }
 
