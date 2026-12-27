@@ -37,7 +37,7 @@ bool is_service_active() {
 }
 
 bool is_process_running() {
-    return run_cmd("pgrep -f palm_ir_poc.py >/dev/null 2>&1") == 0;
+    return run_cmd("pgrep -f '[p]alm_ir_poc\\.py' >/dev/null 2>&1") == 0;
 }
 #endif
 
