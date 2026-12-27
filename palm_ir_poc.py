@@ -8,6 +8,7 @@ import configparser
 import json
 import os
 import pwd
+import queue
 import select
 import signal
 import shutil
@@ -89,21 +90,21 @@ def load_templates(path: Path) -> dict[str, list[tuple[int, ...]]]:
             for name, samples in data.items()}
 
 
-def cumulative_edges(widths: tuple[float, ...] | list[float]) -> tuple[float, ...]:
-    total = 0.0
-    out = []
-    for w in widths:
-        total += w
-        out.append(total)
-    return tuple(out)
-
-
 def burst_error(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     n = len(a)
-    raw_err = sum(abs(x - y) for x, y in zip(a, b)) / n
-    ca, cb = cumulative_edges(a), cumulative_edges(b)
-    cum_err = sum(abs(x - y) for x, y in zip(ca, cb)) / n
-    return 0.7 * cum_err + 0.3 * raw_err
+    p0_err = abs(a[0] - b[0])
+    if n == 1:
+        return p0_err
+    post_n = n - 1
+    raw_sum = 0.0
+    cum_sum = 0.0
+    ca = cb = 0.0
+    for x, y in zip(a[1:], b[1:]):
+        raw_sum += abs(x - y)
+        ca += x
+        cb += y
+        cum_sum += abs(ca - cb)
+    return 0.65 * (cum_sum / post_n) + 0.25 * (raw_sum / post_n) + 0.10 * p0_err
 
 
 def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | None, float, float, int]:
@@ -180,7 +181,7 @@ def live(args, templates, config):
     actions = dict(config.items("actions")) if config.has_section("actions") else {}
     options = dict(config.items("options")) if config.has_section("options") else {}
     limit_us = float(options.get("match_limit_us", "30"))
-    guard = int(options.get("repeat_guard_ms", "150")) / 1000
+    guard = int(options.get("repeat_guard_ms", "100")) / 1000
     shift_mode, fn_mode = options.get("shift_mode", "oneshot"), options.get("fn_mode", "oneshot")
     key_codes = {name: getattr(ecodes, name) for name in dir(ecodes) if name.startswith("KEY_")}
 
@@ -193,10 +194,11 @@ def live(args, templates, config):
     if was_bound:
         unbind.write_text(device)
 
-    ui = process = physical = mirror_thread = None
+    ui = process = physical = mirror_thread = emit_thread = None
     capture_file = args.capture_log.open("w", buffering=1) if args.capture_log else None
     stop_mirror = threading.Event()
     uinput_lock = threading.Lock()
+    emit_queue: queue.Queue[str | None] = queue.Queue()
     alias = Path("/dev/input/by-path/platform-3f804000.i2c-event")
     old_alias_target = None
     alias_redirected = False
@@ -228,7 +230,7 @@ def live(args, templates, config):
             ui.write(ecodes.EV_KEY, code, 0)
             ui.syn()
 
-    def emit_value(value):
+    def emit_value_sync(value):
         if not value:
             return
         if value.startswith("key:"):
@@ -241,13 +243,27 @@ def live(args, templates, config):
                     for code in codes:
                         ui.write(ecodes.EV_KEY, code, 1)
                         ui.syn()
-                        time.sleep(0.012)
+                        time.sleep(0.010)
                     for code in reversed(codes):
                         ui.write(ecodes.EV_KEY, code, 0)
                         ui.syn()
-                        time.sleep(0.012)
+                        time.sleep(0.008)
         elif value.startswith("KEY_"):
             emit(key_codes.get(value, 0))
+
+    def emit_worker():
+        while True:
+            item = emit_queue.get()
+            if item is None:
+                return
+            try:
+                emit_value_sync(item)
+            except (OSError, ValueError):
+                pass
+
+    def emit_value(value):
+        if value and ui is not None:
+            emit_queue.put(value)
 
     calib_mode = "live"
     calib_seq = -1
@@ -268,7 +284,7 @@ def live(args, templates, config):
             actions = dict(new_cfg.items("actions")) if new_cfg.has_section("actions") else {}
             options = dict(new_cfg.items("options")) if new_cfg.has_section("options") else {}
             limit_us = float(options.get("match_limit_us", "30"))
-            guard = int(options.get("repeat_guard_ms", "150")) / 1000
+            guard = int(options.get("repeat_guard_ms", "100")) / 1000
             shift_mode = options.get("shift_mode", "oneshot")
             fn_mode = options.get("fn_mode", "oneshot")
             templates = load_templates(args.templates)
@@ -456,6 +472,8 @@ def live(args, templates, config):
                 configured = set(base.values()) | set(fn.values()) | set(actions.values())
                 codes = {code for name, code in key_codes.items() if name in configured}
                 ui = UInput({ecodes.EV_KEY: sorted(codes)}, name="Palm IR keyboard")
+            emit_thread = threading.Thread(target=emit_worker, daemon=True)
+            emit_thread.start()
         stdbuf = shutil.which("stdbuf")
         command = ([stdbuf, "-oL"] if stdbuf else []) + ["gpiomon", "-c", "gpiochip0", "--event-clock", "monotonic", "13"]
         process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
@@ -466,7 +484,7 @@ def live(args, templates, config):
         assert process.stdout is not None
         stdout_fd = process.stdout.fileno()
         while True:
-            timeout = 0.025 if widths else 0.05
+            timeout = 0.008 if widths else 0.05
             ready, _, _ = select.select([stdout_fd], [], [], timeout)
             if not ready:
                 if widths:
@@ -495,9 +513,14 @@ def live(args, templates, config):
                     widths.append(round((timestamp - last_rise) * 1_000_000))
                 pending_fall = last_fall = timestamp
             elif parts[1] == "rising" and pending_fall is not None:
-                widths.append(round((timestamp - pending_fall) * 1_000_000))
+                pulse_us = round((timestamp - pending_fall) * 1_000_000)
+                widths.append(pulse_us)
                 last_rise = timestamp
                 pending_fall = None
+                # Flush immediately when a complete ~5.1ms Palm frame finishes on the 0xC1 stop pulse.
+                if len(widths) >= 3 and 300 <= pulse_us <= 390 and 4600 <= sum(widths) <= 5600:
+                    classify(first_fall, widths)
+                    widths, first_fall, last_fall, last_rise = [], None, None, None
     except KeyboardInterrupt:
         pass
     finally:
@@ -512,6 +535,9 @@ def live(args, templates, config):
             physical.close()
         if mirror_thread is not None:
             mirror_thread.join(timeout=1)
+        if emit_thread is not None:
+            emit_queue.put(None)
+            emit_thread.join(timeout=1)
         if ui is not None:
             ui.close()
         if alias_redirected and old_alias_target is not None:

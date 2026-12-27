@@ -140,17 +140,19 @@ std::vector<int> median_template(const std::vector<std::vector<int>>& taps) {
 
 double burst_distance(const std::vector<int>& a, const std::vector<int>& b) {
     if (a.size() != b.size() || a.empty()) return 1e9;
+    const double p0_err = static_cast<double>(std::abs(a[0] - b[0]));
+    if (a.size() == 1) return p0_err;
     double raw_sum = 0.0;
     double cum_sum = 0.0;
     long ca = 0, cb = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
+    for (size_t i = 1; i < a.size(); ++i) {
         raw_sum += std::abs(a[i] - b[i]);
         ca += a[i];
         cb += b[i];
         cum_sum += std::abs(ca - cb);
     }
-    const double n = static_cast<double>(a.size());
-    return 0.7 * (cum_sum / n) + 0.3 * (raw_sum / n);
+    const double post_n = static_cast<double>(a.size() - 1);
+    return 0.65 * (cum_sum / post_n) + 0.25 * (raw_sum / post_n) + 0.10 * p0_err;
 }
 
 std::vector<std::vector<int>> cluster_templates(const std::vector<std::vector<int>>& taps) {
