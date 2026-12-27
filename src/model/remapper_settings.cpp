@@ -33,8 +33,8 @@ RemapperSettings RemapperSettings::defaults() {
     settings.key_order = {
         "Tab", "Q", "W", "E", "R", "T", "Z", "U", "I", "O", "P", "Ü", "ß", "Backspace",
         "CapsLock", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ö", "Ä", "Enter",
-        "LeftShift", "Y", "X", "C", "V", "B", "N", "M", "Comma", "Period", "RightShift", "Hash",
-        "LeftCtrl", "LeftMeta", "LeftAlt", "Fn", "Space", "RightSpace", "RightFn", "Left", "Down", "Right", "Up", "Delete"
+        "LeftShift", "Y", "X", "C", "V", "B", "N", "M", "Comma", "Period", "Up", "RightShift", "Hash",
+        "LeftCtrl", "LeftMeta", "LeftAlt", "Fn", "Space", "RightSpace", "RightFn", "Left", "Down", "Right", "Delete"
     };
 
     const std::vector<std::pair<std::string, std::string>> base = {
