@@ -90,6 +90,23 @@ def load_templates(path: Path) -> dict[str, list[tuple[int, ...]]]:
             for name, samples in data.items()}
 
 
+WAVE_BIN_US = 25
+WAVE_NBINS = 192  # 4800 us after P0 rising edge
+
+
+def burst_to_bitmask(widths: tuple[float, ...] | list[float]) -> int:
+    mask = 0
+    t = 0.0
+    for idx, dur in enumerate(widths[1:]):
+        if idx % 2 == 1:  # pulse
+            s = max(0, int((t + WAVE_BIN_US * 0.5) // WAVE_BIN_US))
+            e = min(WAVE_NBINS, int((t + dur + WAVE_BIN_US * 0.5) // WAVE_BIN_US))
+            if e > s:
+                mask |= ((1 << (e - s)) - 1) << s
+        t += dur
+    return mask
+
+
 def burst_error(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     n = len(a)
     p0_err = abs(a[0] - b[0])
@@ -107,26 +124,48 @@ def burst_error(a: tuple[float, ...], b: tuple[float, ...]) -> float:
     return 0.65 * (cum_sum / post_n) + 0.25 * (raw_sum / post_n) + 0.10 * p0_err
 
 
-def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | None, float, float, int]:
+def build_wave_index(templates: dict[str, list[tuple[int, ...]]]) -> dict[str, list[int]]:
+    return {label: [burst_to_bitmask(s) for s in samples] for label, samples in templates.items()}
+
+
+def popcount(x: int) -> int:
+    return x.bit_count() if hasattr(x, "bit_count") else bin(x).count("1")
+
+
+def match(
+    widths: tuple[int, ...],
+    templates,
+    limit_us: float,
+    wave_index: dict[str, list[int]] | None = None,
+) -> tuple[str | None, float, float, int]:
+    bw = burst_to_bitmask(widths)
+    if wave_index is None:
+        wave_index = build_wave_index(templates)
     best_per_label: dict[str, tuple[float, int]] = {}
     for label, samples in templates.items():
+        masks = wave_index.get(label)
         for idx, sample in enumerate(samples):
+            tw = masks[idx] if masks and idx < len(masks) else burst_to_bitmask(sample)
+            # 38kHz demodulators frequently drop marginal ~90us pulses but rarely invent pulses.
+            extra = popcount(bw & ~tw)
+            missing = popcount(~bw & tw)
+            score = 1.5 * extra + 0.7 * missing + 0.006 * abs(widths[0] - sample[0])
             if len(widths) == len(sample):
-                error = burst_error(widths, sample)
-                prev = best_per_label.get(label)
-                if prev is None or error < prev[0]:
-                    best_per_label[label] = (error, idx)
+                score += 0.015 * burst_error(widths, sample)
+            prev = best_per_label.get(label)
+            if prev is None or score < prev[0]:
+                best_per_label[label] = (score, idx)
     if not best_per_label:
         return None, float("inf"), float("inf"), -1
-    ranked = sorted((err, label, idx) for label, (err, idx) in best_per_label.items())
-    error, label, idx = ranked[0]
-    second_err = ranked[1][0] if len(ranked) > 1 else float("inf")
-    if error > limit_us:
-        return None, error, second_err, -1
-    # Require a margin on noisy matches so ambiguous bursts don't misfire.
-    if error > 12.0 and (second_err - error) < 6.0:
-        return None, error, second_err, -1
-    return label, error, second_err, idx
+    ranked = sorted((sc, label, idx) for label, (sc, idx) in best_per_label.items())
+    score, label, idx = ranked[0]
+    second_score = ranked[1][0] if len(ranked) > 1 else float("inf")
+    max_score = max(4.5, limit_us / 5.5)
+    if score > max_score:
+        return None, score, second_score, -1
+    if score > 2.0 and (second_score - score) < 1.2:
+        return None, score, second_score, -1
+    return label, score, second_score, idx
 
 
 def parse_lines(lines) -> list[Burst]:
@@ -163,12 +202,15 @@ def parse_lines(lines) -> list[Burst]:
 
 def replay(path: Path, templates, limit_us: float) -> int:
     bursts = parse_lines(path.open())
+    wave_index = build_wave_index(templates)
     hits = 0
     for burst in bursts:
-        label, error, _, _ = match(burst.widths_us, templates, limit_us)
+        if len(burst.widths_us) < 3 or sum(burst.widths_us) > 6500:
+            continue
+        label, score, _, _ = match(burst.widths_us, templates, limit_us, wave_index)
         if label:
             hits += 1
-            print(f"{burst.start:.3f} {label:12s} error={error:.1f}us")
+            print(f"{burst.start:.3f} {label:12s} score={score:.2f}")
     print(f"matched {hits} key-like bursts out of {len(bursts)} captured bursts")
     return hits
 
@@ -274,9 +316,10 @@ def live(args, templates, config):
     user_templates_path = user_config_dir() / "palm_ir_templates.json"
     last_keymap_mtime = user_keymap_path.stat().st_mtime if user_keymap_path.exists() else 0.0
     last_templates_mtime = user_templates_path.stat().st_mtime if user_templates_path.exists() else 0.0
+    wave_index = build_wave_index(templates)
 
     def reload_runtime_data():
-        nonlocal templates, base, fn, actions, options, limit_us, guard, shift_mode, fn_mode
+        nonlocal templates, wave_index, base, fn, actions, options, limit_us, guard, shift_mode, fn_mode
         try:
             new_cfg = load_config(args.config)
             base = dict(new_cfg.items("base")) if new_cfg.has_section("base") else {}
@@ -288,6 +331,7 @@ def live(args, templates, config):
             shift_mode = options.get("shift_mode", "oneshot")
             fn_mode = options.get("fn_mode", "oneshot")
             templates = load_templates(args.templates)
+            wave_index = build_wave_index(templates)
             print(f"Reloaded config and {len(templates)} templates", flush=True)
         except Exception as exc:
             print(f"Reload failed: {exc}", flush=True)
@@ -373,17 +417,18 @@ def live(args, templates, config):
             return
         if is_release_or_glued(pulse_widths):
             return
-        label, error, second_err, sample_idx = match(tuple(pulse_widths), templates, limit_us)
+        label, error, second_err, sample_idx = match(tuple(pulse_widths), templates, limit_us, wave_index)
         if label is None:
             if args.verbose:
                 print(f"raw {tuple(pulse_widths)}", flush=True)
             return
-        # Gentle adaptive drift tracking (EMA) for unambiguous, high-confidence hits.
-        if error <= 10.0 and (second_err - error) >= 15.0 and sample_idx >= 0:
+        # Gentle adaptive drift tracking (EMA) for unambiguous, same-length high-confidence hits.
+        if error <= 1.2 and (second_err - error) >= 2.5 and sample_idx >= 0:
             old = templates[label][sample_idx]
-            templates[label][sample_idx] = tuple(
-                0.95 * o + 0.05 * w for o, w in zip(old, pulse_widths)
-            )
+            if len(old) == len(pulse_widths):
+                updated = tuple(0.95 * o + 0.05 * w for o, w in zip(old, pulse_widths))
+                templates[label][sample_idx] = updated
+                wave_index[label][sample_idx] = burst_to_bitmask(updated)
         now = time.monotonic()
         if now - last_emit.get(label, -1) < guard:
             return
