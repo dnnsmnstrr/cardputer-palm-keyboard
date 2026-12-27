@@ -32,6 +32,7 @@ if not LOCAL_TEMPLATES.exists():
 DEFAULT_TEMPLATES = SYSTEM_ROOT / "palm_ir_templates.json" if (SYSTEM_ROOT / "palm_ir_templates.json").exists() else LOCAL_TEMPLATES
 CALIB_CMD_PATH = Path("/tmp/palm-ir-calib-cmd.json")
 CALIB_EVENTS_PATH = Path("/tmp/palm-ir-calib-events.jsonl")
+STATE_PATH = Path("/tmp/palm-ir-state.json")
 
 
 def user_config_dir() -> Path:
@@ -163,6 +164,21 @@ def live(args, templates, config):
     widths, first_fall, last_fall, pending_fall, last_rise = [], None, None, None, None
     last_emit = {}
     shift_latched = fn_latched = False
+    state_seq = 0
+
+    def publish_state(last_mod: str = ""):
+        nonlocal state_seq
+        state_seq += 1
+        try:
+            STATE_PATH.write_text(json.dumps({
+                "shift": shift_latched,
+                "fn": fn_latched,
+                "last": last_mod,
+                "seq": state_seq,
+            }) + "\n")
+            os.chmod(STATE_PATH, 0o644)
+        except Exception:
+            pass
 
     def emit(code):
         if ui is None:
@@ -314,6 +330,7 @@ def live(args, templates, config):
                 shift_latched = not shift_latched
             else:
                 shift_latched = True
+            publish_state(f"{label} {'on' if shift_latched else 'off'}")
             print(f"Shift {'on' if shift_latched else 'off'} ({error:.0f}us)", flush=True)
             return
         if label in ("Fn", "RightFn"):
@@ -321,6 +338,7 @@ def live(args, templates, config):
                 fn_latched = not fn_latched
             else:
                 fn_latched = True
+            publish_state(f"{label} {'on' if fn_latched else 'off'}")
             print(f"Fn {'on' if fn_latched else 'off'} ({error:.0f}us)", flush=True)
             return
         use_fn = fn_latched
@@ -336,10 +354,15 @@ def live(args, templates, config):
                 value = "chord:KEY_LEFTSHIFT+" + value[6:]
         emit_value(value)
         print(f"{label} -> {value or '(disabled)'} ({error:.0f}us)", flush=True)
-        if shift_mode == "oneshot":
+        cleared = False
+        if shift_mode == "oneshot" and shift_latched:
             shift_latched = False
-        if fn_mode == "oneshot":
+            cleared = True
+        if fn_mode == "oneshot" and fn_latched:
             fn_latched = False
+            cleared = True
+        if cleared:
+            publish_state("")
 
     try:
         if not args.dry_run:

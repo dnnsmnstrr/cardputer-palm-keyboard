@@ -35,6 +35,7 @@ KeyReleaseListener key_release_listener = nullptr;
 void* key_release_listener_user_data = nullptr;
 GlobalKeyListener global_key_listener = nullptr;
 void* global_key_listener_user_data = nullptr;
+ModifierState active_modifiers{};
 
 constexpr uint32_t kLongPressMs = 700;
 
@@ -48,7 +49,14 @@ struct EvdevKeypad {
     bool router_pressed{false};
     bool shift_left{false};
     bool shift_right{false};
+    bool ctrl_left{false};
+    bool ctrl_right{false};
+    bool alt_left{false};
+    bool alt_right{false};
+    bool meta_left{false};
+    bool meta_right{false};
     bool caps_lock{false};
+    bool fn{false};
 };
 #endif
 
@@ -300,11 +308,32 @@ void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
             keypad->shift_left = (input.value != 0);
         } else if (input.code == KEY_RIGHTSHIFT) {
             keypad->shift_right = (input.value != 0);
+        } else if (input.code == KEY_LEFTCTRL) {
+            keypad->ctrl_left = (input.value != 0);
+        } else if (input.code == KEY_RIGHTCTRL) {
+            keypad->ctrl_right = (input.value != 0);
+        } else if (input.code == KEY_LEFTALT) {
+            keypad->alt_left = (input.value != 0);
+        } else if (input.code == KEY_RIGHTALT) {
+            keypad->alt_right = (input.value != 0);
+        } else if (input.code == KEY_LEFTMETA) {
+            keypad->meta_left = (input.value != 0);
+        } else if (input.code == KEY_RIGHTMETA) {
+            keypad->meta_right = (input.value != 0);
+        } else if (input.code == KEY_FN) {
+            keypad->fn = (input.value != 0);
         } else if (input.code == KEY_CAPSLOCK && input.value == 1) {
             keypad->caps_lock = !keypad->caps_lock;
         }
 
         const bool shifted = keypad->shift_left || keypad->shift_right;
+        active_modifiers.shift = shifted;
+        active_modifiers.ctrl = keypad->ctrl_left || keypad->ctrl_right;
+        active_modifiers.alt = keypad->alt_left || keypad->alt_right;
+        active_modifiers.meta = keypad->meta_left || keypad->meta_right;
+        active_modifiers.caps_lock = keypad->caps_lock;
+        active_modifiers.fn = keypad->fn;
+
         const auto key = map_evdev_key(input.code, shifted, keypad->caps_lock);
         if (!key || input.value == 2) {
             continue;
@@ -470,6 +499,10 @@ void clear_global_key_listener(GlobalKeyListener listener, void* user_data) {
         global_key_listener = nullptr;
         global_key_listener_user_data = nullptr;
     }
+}
+
+ModifierState current_modifiers() {
+    return active_modifiers;
 }
 
 const char* describe_key(uint32_t key) {

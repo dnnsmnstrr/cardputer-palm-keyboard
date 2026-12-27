@@ -29,6 +29,15 @@ using GlobalKeyListener = bool (*)(uint32_t key,
                                    bool long_pressed,
                                    void* user_data);
 
+struct ModifierState {
+    bool shift{false};
+    bool ctrl{false};
+    bool alt{false};
+    bool meta{false};
+    bool caps_lock{false};
+    bool fn{false};
+};
+
 void init_key_input(lv_display_t* display);
 void attach_key_router(lv_indev_t* indev);
 void set_nav_shortcut_mode(bool enabled);
@@ -38,6 +47,7 @@ void set_key_release_listener(KeyReleaseListener listener, void* user_data);
 void clear_key_release_listener(KeyReleaseListener listener, void* user_data);
 void set_global_key_listener(GlobalKeyListener listener, void* user_data);
 void clear_global_key_listener(GlobalKeyListener listener, void* user_data);
+ModifierState current_modifiers();
 const char* describe_key(uint32_t key);
 
 } // namespace platform

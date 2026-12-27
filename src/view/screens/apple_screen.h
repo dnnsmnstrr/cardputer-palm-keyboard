@@ -23,12 +23,14 @@ public:
 private:
     void build_content(lv_obj_t* content) override;
     bool handle_key(uint32_t key, bool long_pressed) override;
+    void handle_key_release(uint32_t key) override;
     void refresh();
 
     void start_calibration();
     void stop_calibration(bool save_results);
     void begin_calib_key();
     void poll_calibration();
+    void poll_bridge_state();
     bool save_calibrated_templates(std::string* error);
     void write_calib_cmd(const std::string& mode);
     static void calib_timer_cb(lv_timer_t* timer);
@@ -45,6 +47,9 @@ private:
     bool test_mode_{false};
     bool calib_mode_{false};
     bool saved_{false};
+    bool palm_shift_latched_{false};
+    bool palm_fn_latched_{false};
+    int palm_state_seq_{-1};
     uint32_t test_event_count_{0};
     uint32_t calib_seq_{0};
     uint32_t calib_pause_until_{0};

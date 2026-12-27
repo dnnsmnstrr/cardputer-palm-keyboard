@@ -22,6 +22,7 @@ constexpr size_t kCalibTargetTaps = 3;
 constexpr uint32_t kCalibAdvancePauseMs = 900;
 constexpr const char* kCalibCmdPath = "/tmp/palm-ir-calib-cmd.json";
 constexpr const char* kCalibEventsPath = "/tmp/palm-ir-calib-events.jsonl";
+constexpr const char* kBridgeStatePath = "/tmp/palm-ir-state.json";
 constexpr const char* kSystemTemplatesPath = "/usr/share/APPLaunch/share/palm-ir-remapper/palm_ir_templates.json";
 
 std::string user_templates_path() {
@@ -187,7 +188,7 @@ void AppleScreen::build_content(lv_obj_t* content) {
     lv_obj_set_style_text_font(help_, help_font ? help_font : &lv_font_montserrat_12, 0);
     lv_obj_set_width(title_, LV_PCT(100));
     lv_obj_set_width(detail_, LV_PCT(100));
-    lv_obj_set_size(test_area_, LV_PCT(100), 62);
+    lv_obj_set_size(test_area_, LV_PCT(100), 54);
     lv_obj_set_width(help_, LV_PCT(100));
     lv_label_set_long_mode(title_, LV_LABEL_LONG_DOT);
     lv_label_set_long_mode(detail_, LV_LABEL_LONG_DOT);
@@ -385,10 +386,66 @@ void AppleScreen::poll_calibration() {
     }
 }
 
+void AppleScreen::poll_bridge_state() {
+    if (!test_mode_) return;
+    std::ifstream in(kBridgeStatePath);
+    if (!in) return;
+    std::string line;
+    if (!std::getline(in, line)) return;
+
+    const bool shift_on = line.find("\"shift\": true") != std::string::npos ||
+                          line.find("\"shift\":true") != std::string::npos;
+    const bool fn_on = line.find("\"fn\": true") != std::string::npos ||
+                       line.find("\"fn\":true") != std::string::npos;
+    int seq = palm_state_seq_;
+    const auto spos = line.find("\"seq\"");
+    if (spos != std::string::npos) {
+        const auto colon = line.find(':', spos);
+        if (colon != std::string::npos) {
+            seq = std::atoi(line.c_str() + colon + 1);
+        }
+    }
+    std::string last_mod;
+    const auto lpos = line.find("\"last\"");
+    if (lpos != std::string::npos) {
+        const auto colon = line.find(':', lpos);
+        const auto q1 = colon != std::string::npos ? line.find('"', colon + 1) : std::string::npos;
+        const auto q2 = q1 != std::string::npos ? line.find('"', q1 + 1) : std::string::npos;
+        if (q1 != std::string::npos && q2 != std::string::npos) {
+            last_mod = line.substr(q1 + 1, q2 - q1 - 1);
+        }
+    }
+
+    const bool changed = (shift_on != palm_shift_latched_) ||
+                         (fn_on != palm_fn_latched_) ||
+                         (seq != palm_state_seq_);
+    if (!changed) return;
+
+    palm_shift_latched_ = shift_on;
+    palm_fn_latched_ = fn_on;
+    const bool had_prev = palm_state_seq_ >= 0;
+    palm_state_seq_ = seq;
+    if (had_prev && !last_mod.empty()) {
+        ++test_event_count_;
+        last_key_name_ = last_mod;
+    }
+    refresh();
+}
+
 void AppleScreen::calib_timer_cb(lv_timer_t* timer) {
     auto* screen = static_cast<AppleScreen*>(lv_timer_get_user_data(timer));
     if (screen) {
-        screen->poll_calibration();
+        if (screen->calib_mode_) {
+            screen->poll_calibration();
+        } else if (screen->test_mode_) {
+            screen->poll_bridge_state();
+        }
+    }
+}
+
+void AppleScreen::handle_key_release(uint32_t) {
+    if (test_mode_) {
+        refresh();
     }
 }
 
@@ -397,6 +454,9 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
     if (test_mode_) {
         if (key == LV_KEY_ESC) {
             test_mode_ = false;
+            if (calib_timer_) {
+                lv_timer_pause(calib_timer_);
+            }
             refresh();
             return true;
         }
@@ -460,6 +520,13 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
 
     if (lower == 't') {
         test_mode_ = true;
+        palm_state_seq_ = -1;
+        if (!calib_timer_) {
+            calib_timer_ = lv_timer_create(calib_timer_cb, 100, this);
+        } else {
+            lv_timer_resume(calib_timer_);
+        }
+        poll_bridge_state();
         refresh();
         return true;
     }
@@ -527,7 +594,21 @@ void AppleScreen::refresh() {
                                   last_key_name_.c_str(),
                                   static_cast<unsigned>(test_event_count_));
         }
-        lv_label_set_text(help_, "Type to test  Arrows move cursor  ESC back");
+        const auto mods = platform::current_modifiers();
+        std::string active;
+        auto add_mod = [&](bool on, const char* name) {
+            if (!on) return;
+            if (!active.empty()) active += ' ';
+            active += name;
+        };
+        add_mod(mods.shift || palm_shift_latched_, "[SHIFT]");
+        add_mod(mods.fn || palm_fn_latched_, "[FN]");
+        add_mod(mods.ctrl, "[CTRL]");
+        add_mod(mods.alt, "[ALT]");
+        add_mod(mods.meta, "[META]");
+        add_mod(mods.caps_lock, "[CAPS]");
+        const std::string mod_line = "Mods: " + (active.empty() ? "none" : active);
+        lv_label_set_text(help_, mod_line.c_str());
         return;
     }
 
