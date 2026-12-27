@@ -175,6 +175,12 @@ private:
             return true;
         }
 
+        if (long_pressed && exit_armed_ && exit_key_pressed_ == key) {
+            toast_->hide();
+            view_model_.request_quit();
+            return true;
+        }
+
         if (screen_manager_.handle_key(key, long_pressed)) {
             return true;
         }

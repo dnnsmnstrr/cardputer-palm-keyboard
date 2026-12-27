@@ -40,7 +40,7 @@ void AppleScreen::build_content(lv_obj_t* content) {
 }
 
 bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
-    if (long_pressed) return true;
+    if (long_pressed) return false;
     if (key == LV_KEY_UP || key == 'w') {
         index_ = (index_ + settings_.key_order.size() - 1) % settings_.key_order.size();
     } else if (key == LV_KEY_DOWN || key == 's') {
