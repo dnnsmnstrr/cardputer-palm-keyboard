@@ -47,10 +47,12 @@ private:
     bool saved_{false};
     uint32_t test_event_count_{0};
     uint32_t calib_seq_{0};
+    uint32_t calib_pause_until_{0};
     size_t calib_lines_read_{0};
     std::vector<std::vector<int>> calib_current_taps_;
     std::map<std::string, std::vector<std::vector<int>>> calib_results_;
     std::string calib_last_burst_;
+    std::string calib_saved_key_;
     std::string last_key_name_;
     std::string status_;
 };

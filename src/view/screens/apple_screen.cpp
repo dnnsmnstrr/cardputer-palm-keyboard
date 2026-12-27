@@ -19,6 +19,7 @@ namespace screen {
 namespace {
 
 constexpr size_t kCalibTargetTaps = 3;
+constexpr uint32_t kCalibAdvancePauseMs = 900;
 constexpr const char* kCalibCmdPath = "/tmp/palm-ir-calib-cmd.json";
 constexpr const char* kCalibEventsPath = "/tmp/palm-ir-calib-events.jsonl";
 constexpr const char* kSystemTemplatesPath = "/usr/share/APPLaunch/share/palm-ir-remapper/palm_ir_templates.json";
@@ -212,9 +213,11 @@ void AppleScreen::write_calib_cmd(const std::string& mode) {
 
 void AppleScreen::begin_calib_key() {
     ++calib_seq_;
+    calib_pause_until_ = 0;
     calib_lines_read_ = 0;
     calib_current_taps_.clear();
     calib_last_burst_.clear();
+    calib_saved_key_.clear();
     write_calib_cmd("capture");
 }
 
@@ -321,6 +324,14 @@ bool AppleScreen::save_calibrated_templates(std::string* error) {
 
 void AppleScreen::poll_calibration() {
     if (!calib_mode_) return;
+    if (calib_pause_until_ != 0) {
+        if (lv_tick_elaps(calib_pause_until_) < kCalibAdvancePauseMs) {
+            return;
+        }
+        begin_calib_key();
+        refresh();
+        return;
+    }
     std::ifstream in(kCalibEventsPath);
     if (!in) return;
 
@@ -346,18 +357,25 @@ void AppleScreen::poll_calibration() {
             updated = true;
             if (calib_current_taps_.size() >= kCalibTargetTaps) {
                 const auto med = median_template(calib_current_taps_);
+                std::string finished_label;
                 if (!med.empty() && index_ < settings_.key_order.size()) {
-                    const auto& label = settings_.key_order[index_];
-                    calib_results_[label] = {med};
+                    finished_label = settings_.key_order[index_];
+                    calib_results_[finished_label] = {med};
                 }
                 if (index_ + 1 < settings_.key_order.size()) {
                     ++index_;
-                    begin_calib_key();
+                    calib_saved_key_ = finished_label;
+                    calib_current_taps_.clear();
+                    calib_pause_until_ = lv_tick_get();
+                    if (calib_pause_until_ == 0) calib_pause_until_ = 1;
+                    ++calib_seq_;
+                    write_calib_cmd("pause");
+                    refresh();
+                    return;
                 } else {
                     stop_calibration(true);
                     return;
                 }
-                break;
             }
         }
     }
@@ -521,6 +539,13 @@ void AppleScreen::refresh() {
                               static_cast<unsigned>(index_ + 1),
                               static_cast<unsigned>(settings_.key_order.size()),
                               static_cast<unsigned>(calib_results_.size()));
+        if (calib_pause_until_ != 0) {
+            lv_label_set_text_fmt(detail_, "Saved %s!  Get ready for %s...",
+                                  calib_saved_key_.c_str(),
+                                  label.c_str());
+            lv_label_set_text(help_, "Pause — release previous key\nUp/Down skip  R redo  Enter save  ESC exit");
+            return;
+        }
         std::string dots;
         for (size_t i = 0; i < kCalibTargetTaps; ++i) {
             if (i > 0) dots += ' ';

@@ -198,6 +198,7 @@ def live(args, templates, config):
     calib_seq = -1
     calib_last_cmd_mtime = 0.0
     calib_last_capture = 0.0
+    calib_ignore_until = 0.0
     user_keymap_path = user_config_dir() / "keymap.ini"
     user_templates_path = user_config_dir() / "palm_ir_templates.json"
     last_keymap_mtime = user_keymap_path.stat().st_mtime if user_keymap_path.exists() else 0.0
@@ -221,7 +222,7 @@ def live(args, templates, config):
             print(f"Reload failed: {exc}", flush=True)
 
     def poll_control_files():
-        nonlocal calib_mode, calib_seq, calib_last_cmd_mtime, calib_last_capture
+        nonlocal calib_mode, calib_seq, calib_last_cmd_mtime, calib_last_capture, calib_ignore_until
         nonlocal last_keymap_mtime, last_templates_mtime
         if CALIB_CMD_PATH.exists():
             try:
@@ -234,10 +235,12 @@ def live(args, templates, config):
                     if mode == "capture":
                         if seq != calib_seq or calib_mode != "capture":
                             calib_seq = seq
-                            calib_last_capture = 0.0
+                            calib_ignore_until = time.monotonic() + 0.25
                             CALIB_EVENTS_PATH.write_text("")
                             os.chmod(CALIB_EVENTS_PATH, 0o644)
                         calib_mode = "capture"
+                    elif mode == "pause":
+                        calib_mode = "pause"
                     elif mode == "reload":
                         calib_mode = "live"
                         reload_runtime_data()
@@ -263,8 +266,12 @@ def live(args, templates, config):
         if start is None or not pulse_widths:
             return
         poll_control_files()
+        if calib_mode == "pause":
+            return
         if calib_mode == "capture":
             now = time.monotonic()
+            if now < calib_ignore_until:
+                return
             if len(pulse_widths) >= 3 and (now - calib_last_capture) >= 0.45:
                 calib_last_capture = now
                 record = {"seq": calib_seq, "ts": round(now, 3), "widths": list(pulse_widths)}
