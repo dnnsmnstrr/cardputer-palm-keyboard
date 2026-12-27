@@ -34,7 +34,7 @@ RemapperSettings RemapperSettings::defaults() {
         "Tab", "Q", "W", "E", "R", "T", "Z", "U", "I", "O", "P", "Ü", "ß", "Backspace",
         "CapsLock", "A", "S", "D", "F", "G", "H", "J", "K", "L", "Ö", "Ä", "Enter",
         "LeftShift", "Y", "X", "C", "V", "B", "N", "M", "Comma", "Period", "RightShift", "Hash",
-        "LeftCtrl", "LeftMeta", "LeftAlt", "Fn", "Space", "Left", "Down", "Right", "Up", "Delete"
+        "LeftCtrl", "LeftMeta", "LeftAlt", "Fn", "Space", "RightFn", "Left", "Down", "Right", "Up", "Delete"
     };
 
     const std::vector<std::pair<std::string, std::string>> base = {
@@ -48,7 +48,7 @@ RemapperSettings RemapperSettings::defaults() {
         {"V", "KEY_V"}, {"B", "KEY_B"}, {"N", "KEY_N"}, {"M", "KEY_M"},
         {"Comma", "KEY_COMMA"}, {"Period", "KEY_DOT"}, {"RightShift", "KEY_RIGHTSHIFT"}, {"Hash", "KEY_BACKSLASH"},
         {"LeftCtrl", "KEY_LEFTCTRL"}, {"LeftMeta", "KEY_LEFTMETA"}, {"LeftAlt", "KEY_LEFTALT"},
-        {"Fn", "KEY_FN"}, {"Space", "KEY_SPACE"}, {"Left", "KEY_LEFT"}, {"Down", "KEY_DOWN"},
+        {"Fn", "KEY_FN"}, {"Space", "KEY_SPACE"}, {"RightFn", "KEY_FN"}, {"Left", "KEY_LEFT"}, {"Down", "KEY_DOWN"},
         {"Right", "KEY_RIGHT"}, {"Up", "KEY_UP"}, {"Delete", "KEY_DELETE"}
     };
     for (const auto& entry : base) {

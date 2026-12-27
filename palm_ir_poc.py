@@ -316,7 +316,7 @@ def live(args, templates, config):
                 shift_latched = True
             print(f"Shift {'on' if shift_latched else 'off'} ({error:.0f}us)", flush=True)
             return
-        if label == "Fn":
+        if label in ("Fn", "RightFn"):
             if fn_mode == "toggle":
                 fn_latched = not fn_latched
             else:
