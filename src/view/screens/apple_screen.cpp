@@ -6,15 +6,165 @@
 #include "linux_input.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
 namespace screen {
+namespace {
+
+constexpr size_t kCalibTargetTaps = 3;
+constexpr const char* kCalibCmdPath = "/tmp/palm-ir-calib-cmd.json";
+constexpr const char* kCalibEventsPath = "/tmp/palm-ir-calib-events.jsonl";
+constexpr const char* kSystemTemplatesPath = "/usr/share/APPLaunch/share/palm-ir-remapper/palm_ir_templates.json";
+
+std::string user_templates_path() {
+    if (const char* xdg = std::getenv("XDG_CONFIG_HOME")) {
+        if (*xdg) {
+            return (std::filesystem::path(xdg) / "palm-ir-remapper" / "palm_ir_templates.json").string();
+        }
+    }
+    if (const char* home = std::getenv("HOME")) {
+        if (*home) {
+            return (std::filesystem::path(home) / ".config" / "palm-ir-remapper" / "palm_ir_templates.json").string();
+        }
+    }
+    return "/tmp/palm_ir_templates.json";
+}
+
+bool parse_int_array(const std::string& text, size_t start_pos, std::vector<int>& out, size_t& end_pos) {
+    out.clear();
+    const auto open = text.find('[', start_pos);
+    if (open == std::string::npos) return false;
+    const auto close = text.find(']', open + 1);
+    if (close == std::string::npos) return false;
+    size_t pos = open + 1;
+    while (pos < close) {
+        while (pos < close && !std::isdigit(static_cast<unsigned char>(text[pos])) && text[pos] != '-') {
+            ++pos;
+        }
+        if (pos >= close) break;
+        char* num_end = nullptr;
+        long value = std::strtol(text.c_str() + pos, &num_end, 10);
+        if (!num_end || num_end == text.c_str() + pos) break;
+        out.push_back(static_cast<int>(value));
+        pos = static_cast<size_t>(num_end - text.c_str());
+    }
+    end_pos = close + 1;
+    return !out.empty();
+}
+
+std::map<std::string, std::vector<std::vector<int>>> load_templates_json(const std::string& path) {
+    std::map<std::string, std::vector<std::vector<int>>> result;
+    std::ifstream in(path);
+    if (!in) return result;
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    const std::string data = ss.str();
+
+    size_t pos = 0;
+    while (pos < data.size()) {
+        const auto q1 = data.find('"', pos);
+        if (q1 == std::string::npos) break;
+        const auto q2 = data.find('"', q1 + 1);
+        if (q2 == std::string::npos) break;
+        const std::string key = data.substr(q1 + 1, q2 - q1 - 1);
+        const auto colon = data.find(':', q2 + 1);
+        if (colon == std::string::npos) break;
+        const auto outer_open = data.find('[', colon + 1);
+        if (outer_open == std::string::npos) break;
+
+        std::vector<std::vector<int>> samples;
+        size_t cur = outer_open + 1;
+        while (cur < data.size()) {
+            while (cur < data.size() && std::isspace(static_cast<unsigned char>(data[cur]))) ++cur;
+            if (cur < data.size() && data[cur] == ']') {
+                cur++;
+                break;
+            }
+            if (cur < data.size() && data[cur] == ',') {
+                cur++;
+                continue;
+            }
+            std::vector<int> sample;
+            size_t next_cur = cur;
+            if (parse_int_array(data, cur, sample, next_cur)) {
+                samples.push_back(std::move(sample));
+                cur = next_cur;
+            } else {
+                break;
+            }
+        }
+        if (!samples.empty()) {
+            result[key] = std::move(samples);
+        }
+        pos = cur;
+    }
+    return result;
+}
+
+std::vector<int> median_template(const std::vector<std::vector<int>>& taps) {
+    if (taps.empty()) return {};
+    std::map<size_t, std::vector<std::vector<int>>> by_len;
+    for (const auto& t : taps) {
+        by_len[t.size()].push_back(t);
+    }
+    const std::vector<std::vector<int>>* best = nullptr;
+    for (const auto& entry : by_len) {
+        if (!best || entry.second.size() > best->size()) {
+            best = &entry.second;
+        }
+    }
+    if (!best || best->empty()) return {};
+    const size_t len = best->front().size();
+    std::vector<int> med(len, 0);
+    for (size_t i = 0; i < len; ++i) {
+        std::vector<int> vals;
+        vals.reserve(best->size());
+        for (const auto& sample : *best) {
+            vals.push_back(sample[i]);
+        }
+        std::sort(vals.begin(), vals.end());
+        med[i] = vals[vals.size() / 2];
+    }
+    return med;
+}
+
+std::string format_burst_summary(const std::vector<int>& widths) {
+    if (widths.empty()) return "";
+    const size_t pulses = (widths.size() + 1) / 2;
+    std::ostringstream ss;
+    ss << pulses << "p [";
+    for (size_t i = 0; i < widths.size(); ++i) {
+        if (i > 0) ss << ',';
+        ss << widths[i];
+    }
+    ss << ']';
+    return ss.str();
+}
+
+} // namespace
 
 AppleScreen::AppleScreen(viewmodel::BaseViewModel& view_model, app::AssetManager& assets)
     : BaseScreen(view_model, assets) {
     settings_.load();
     init();
+}
+
+AppleScreen::~AppleScreen() {
+    if (calib_timer_) {
+        lv_timer_delete(calib_timer_);
+        calib_timer_ = nullptr;
+    }
+    if (calib_mode_) {
+        write_calib_cmd("live");
+        calib_mode_ = false;
+    }
 }
 
 void AppleScreen::build_content(lv_obj_t* content) {
@@ -51,6 +201,178 @@ void AppleScreen::build_content(lv_obj_t* content) {
     refresh();
 }
 
+void AppleScreen::write_calib_cmd(const std::string& mode) {
+    const std::string key = (!settings_.key_order.empty() && index_ < settings_.key_order.size())
+                                ? settings_.key_order[index_]
+                                : "";
+    std::ofstream out(kCalibCmdPath, std::ios::trunc);
+    if (!out) return;
+    out << "{\"mode\":\"" << mode << "\",\"key\":\"" << key << "\",\"seq\":" << calib_seq_ << "}\n";
+}
+
+void AppleScreen::begin_calib_key() {
+    ++calib_seq_;
+    calib_lines_read_ = 0;
+    calib_current_taps_.clear();
+    calib_last_burst_.clear();
+    write_calib_cmd("capture");
+}
+
+void AppleScreen::start_calibration() {
+    calib_mode_ = true;
+    test_mode_ = false;
+    calib_results_.clear();
+    status_.clear();
+    begin_calib_key();
+    if (!calib_timer_) {
+        calib_timer_ = lv_timer_create(calib_timer_cb, 100, this);
+    } else {
+        lv_timer_resume(calib_timer_);
+    }
+    refresh();
+}
+
+void AppleScreen::stop_calibration(bool save_results) {
+    if (calib_timer_) {
+        lv_timer_pause(calib_timer_);
+    }
+    calib_mode_ = false;
+    if (save_results && !calib_results_.empty()) {
+        std::string error;
+        if (save_calibrated_templates(&error)) {
+            status_ = "Saved " + std::to_string(calib_results_.size()) + " key(s) & reloaded";
+            ++calib_seq_;
+            write_calib_cmd("reload");
+        } else {
+            status_ = "Calib save failed: " + error;
+            ++calib_seq_;
+            write_calib_cmd("live");
+        }
+    } else {
+        ++calib_seq_;
+        write_calib_cmd("live");
+        status_ = save_results ? "No keys calibrated" : "Calibration cancelled";
+    }
+    refresh();
+}
+
+bool AppleScreen::save_calibrated_templates(std::string* error) {
+    auto merged = load_templates_json(kSystemTemplatesPath);
+    const std::string user_path = user_templates_path();
+    auto existing_user = load_templates_json(user_path);
+    for (auto& entry : existing_user) {
+        merged[entry.first] = std::move(entry.second);
+    }
+    for (const auto& entry : calib_results_) {
+        merged[entry.first] = entry.second;
+    }
+
+    const auto fs_path = std::filesystem::path(user_path);
+    std::error_code ec;
+    std::filesystem::create_directories(fs_path.parent_path(), ec);
+    if (ec) {
+        if (error) *error = ec.message();
+        return false;
+    }
+
+    std::ofstream out(fs_path, std::ios::trunc);
+    if (!out) {
+        if (error) *error = "cannot write " + user_path;
+        return false;
+    }
+
+    out << "{\n";
+    bool first_key = true;
+    auto write_key = [&](const std::string& key, const std::vector<std::vector<int>>& samples) {
+        if (!first_key) out << ",\n";
+        first_key = false;
+        out << "  \"" << key << "\": [\n";
+        for (size_t s = 0; s < samples.size(); ++s) {
+            out << "    [";
+            for (size_t i = 0; i < samples[s].size(); ++i) {
+                if (i > 0) out << ", ";
+                out << samples[s][i];
+            }
+            out << "]" << (s + 1 < samples.size() ? ",\n" : "\n");
+        }
+        out << "  ]";
+    };
+
+    std::map<std::string, bool> written;
+    for (const auto& key : settings_.key_order) {
+        const auto it = merged.find(key);
+        if (it != merged.end()) {
+            write_key(it->first, it->second);
+            written[it->first] = true;
+        }
+    }
+    for (const auto& entry : merged) {
+        if (!written[entry.first]) {
+            write_key(entry.first, entry.second);
+        }
+    }
+    out << "\n}\n";
+    if (!out) {
+        if (error) *error = "write error";
+        return false;
+    }
+    return true;
+}
+
+void AppleScreen::poll_calibration() {
+    if (!calib_mode_) return;
+    std::ifstream in(kCalibEventsPath);
+    if (!in) return;
+
+    std::string line;
+    size_t line_no = 0;
+    bool updated = false;
+    const std::string seq_token = "\"seq\": " + std::to_string(calib_seq_);
+    const std::string seq_token_compact = "\"seq\":" + std::to_string(calib_seq_);
+    while (std::getline(in, line)) {
+        if (line_no++ < calib_lines_read_) continue;
+        calib_lines_read_ = line_no;
+        if (line.find(seq_token) == std::string::npos &&
+            line.find(seq_token_compact) == std::string::npos) {
+            continue;
+        }
+        const auto wpos = line.find("\"widths\"");
+        if (wpos == std::string::npos) continue;
+        std::vector<int> widths;
+        size_t end_pos = 0;
+        if (parse_int_array(line, wpos, widths, end_pos)) {
+            calib_current_taps_.push_back(widths);
+            calib_last_burst_ = format_burst_summary(widths);
+            updated = true;
+            if (calib_current_taps_.size() >= kCalibTargetTaps) {
+                const auto med = median_template(calib_current_taps_);
+                if (!med.empty() && index_ < settings_.key_order.size()) {
+                    const auto& label = settings_.key_order[index_];
+                    calib_results_[label] = {med};
+                }
+                if (index_ + 1 < settings_.key_order.size()) {
+                    ++index_;
+                    begin_calib_key();
+                } else {
+                    stop_calibration(true);
+                    return;
+                }
+                break;
+            }
+        }
+    }
+    if (updated) {
+        refresh();
+    }
+}
+
+void AppleScreen::calib_timer_cb(lv_timer_t* timer) {
+    auto* screen = static_cast<AppleScreen*>(lv_timer_get_user_data(timer));
+    if (screen) {
+        screen->poll_calibration();
+    }
+}
+
 bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
     if (long_pressed) return false;
     if (test_mode_) {
@@ -74,7 +396,7 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
                 lv_textarea_cursor_up(test_area_);
             } else if (key == LV_KEY_DOWN) {
                 lv_textarea_cursor_down(test_area_);
-            } else if (key == LV_KEY_ENTER || key == '\n') {
+            } else if (key == LV_KEY_ENTER) {
                 lv_textarea_add_char(test_area_, '\n');
             } else if (key == '\t') {
                 lv_textarea_add_text(test_area_, "  ");
@@ -86,25 +408,60 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
         return true;
     }
 
-    if (key == 't') {
+    const uint32_t lower = (key >= 'A' && key <= 'Z') ? (key + ('a' - 'A')) : key;
+
+    if (calib_mode_) {
+        if (key == LV_KEY_ESC) {
+            stop_calibration(false);
+            return true;
+        }
+        if (key == LV_KEY_ENTER) {
+            stop_calibration(true);
+            return true;
+        }
+        if (key == LV_KEY_UP || lower == 'w') {
+            index_ = (index_ + settings_.key_order.size() - 1) % settings_.key_order.size();
+            begin_calib_key();
+            refresh();
+            return true;
+        }
+        if (key == LV_KEY_DOWN || lower == 's') {
+            index_ = (index_ + 1) % settings_.key_order.size();
+            begin_calib_key();
+            refresh();
+            return true;
+        }
+        if (lower == 'r') {
+            begin_calib_key();
+            refresh();
+            return true;
+        }
+        return true;
+    }
+
+    if (lower == 't') {
         test_mode_ = true;
         refresh();
         return true;
     }
-    if (key == LV_KEY_UP || key == 'w') {
+    if (lower == 'c') {
+        start_calibration();
+        return true;
+    }
+    if (key == LV_KEY_UP || lower == 'w') {
         index_ = (index_ + settings_.key_order.size() - 1) % settings_.key_order.size();
-    } else if (key == LV_KEY_DOWN || key == 's') {
+    } else if (key == LV_KEY_DOWN || lower == 's') {
         index_ = (index_ + 1) % settings_.key_order.size();
     } else if (key == '\t') {
         layer_actions_ = false;
         layer_fn_ = !layer_fn_;
-    } else if (key == 'x') {
+    } else if (lower == 'x') {
         layer_actions_ = !layer_actions_;
-    } else if (key == LV_KEY_ENTER || key == '\n' || key == 'e') {
+    } else if (key == LV_KEY_ENTER || lower == 'e') {
         std::string error;
         saved_ = settings_.save(&error);
         status_ = saved_ ? "Saved keymap" : "Save failed: " + error;
-    } else if (key == LV_KEY_LEFT || key == 'a' || key == LV_KEY_RIGHT || key == 'd') {
+    } else if (key == LV_KEY_LEFT || lower == 'a' || key == LV_KEY_RIGHT || lower == 'd') {
         const auto& label = settings_.key_order[index_];
         auto& table = layer_actions_ ? settings_.actions : (layer_fn_ ? settings_.fn : settings_.base);
         auto& value = table[label];
@@ -119,17 +476,17 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
             "chord:KEY_LEFTCTRL+KEY_Z", "chord:KEY_LEFTMETA+KEY_E", "chord:KEY_LEFTMETA+KEY_SPACE"
         };
         auto it = std::find(choices.begin(), choices.end(), value);
-        if (key == LV_KEY_LEFT || key == 'a') {
+        if (key == LV_KEY_LEFT || lower == 'a') {
             if (it == choices.begin() || it == choices.end()) value = choices.back();
             else value = *(it - 1);
         } else {
             value = (it == choices.end() || it + 1 == choices.end()) ? choices.front() : *(it + 1);
         }
-    } else if (key == 'm') {
+    } else if (lower == 'm') {
         settings_.shift_mode = settings_.shift_mode == "oneshot" ? "toggle" : "oneshot";
-    } else if (key == 'f') {
+    } else if (lower == 'f') {
         settings_.fn_mode = settings_.fn_mode == "oneshot" ? "toggle" : "oneshot";
-    } else if (key == 'r') {
+    } else if (lower == 'r') {
         settings_.load();
         status_ = "Reloaded config";
     } else {
@@ -156,6 +513,32 @@ void AppleScreen::refresh() {
     }
 
     lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
+
+    if (calib_mode_) {
+        const auto& label = settings_.key_order[index_];
+        lv_label_set_text_fmt(title_, "CALIB  %s  [%u/%u] (%u done)",
+                              label.c_str(),
+                              static_cast<unsigned>(index_ + 1),
+                              static_cast<unsigned>(settings_.key_order.size()),
+                              static_cast<unsigned>(calib_results_.size()));
+        std::string dots;
+        for (size_t i = 0; i < kCalibTargetTaps; ++i) {
+            if (i > 0) dots += ' ';
+            dots += (i < calib_current_taps_.size()) ? "●" : "○";
+        }
+        lv_label_set_text_fmt(detail_, "Tap Palm key %ux:  %s  (%u/%u)",
+                              static_cast<unsigned>(kCalibTargetTaps),
+                              dots.c_str(),
+                              static_cast<unsigned>(calib_current_taps_.size()),
+                              static_cast<unsigned>(kCalibTargetTaps));
+        const std::string line1 = calib_last_burst_.empty()
+                                      ? "Aim Palm IR at Cardputer & tap"
+                                      : ("Last: " + calib_last_burst_);
+        const std::string help_text = line1 + "\nUp/Down skip  R redo  Enter save  ESC exit";
+        lv_label_set_text(help_, help_text.c_str());
+        return;
+    }
+
     const auto& label = settings_.key_order[index_];
     const auto& table = layer_actions_ ? settings_.actions : (layer_fn_ ? settings_.fn : settings_.base);
     const auto found = table.find(label);
@@ -163,7 +546,7 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(title_, "%s  %s  [%u/%u]", layer_actions_ ? "ACTION" : (layer_fn_ ? "FN" : "BASE"), label.c_str(),
                           static_cast<unsigned>(index_ + 1), static_cast<unsigned>(settings_.key_order.size()));
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
-    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  arrows browse/edit  Enter save  T test";
+    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  Enter save  T test  C calib";
     lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
 }
 

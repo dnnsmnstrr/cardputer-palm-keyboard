@@ -30,6 +30,14 @@ if not LOCAL_TEMPLATES.exists():
 if not LOCAL_TEMPLATES.exists():
     LOCAL_TEMPLATES = ROOT / "palm-ir-pulse-templates.json"
 DEFAULT_TEMPLATES = SYSTEM_ROOT / "palm_ir_templates.json" if (SYSTEM_ROOT / "palm_ir_templates.json").exists() else LOCAL_TEMPLATES
+CALIB_CMD_PATH = Path("/tmp/palm-ir-calib-cmd.json")
+CALIB_EVENTS_PATH = Path("/tmp/palm-ir-calib-events.jsonl")
+
+
+def user_config_dir() -> Path:
+    user = os.environ.get("SUDO_USER")
+    home = Path(f"/home/{user}") if user else Path(os.environ.get("HOME", "/home/dennis"))
+    return home / ".config/palm-ir-remapper"
 
 
 @dataclass
@@ -47,9 +55,7 @@ def load_config(path: Path | None):
     else:
         system = SYSTEM_ROOT / "keymap.ini"
         paths.append(system if system.exists() else LOCAL_CONFIG)
-        user = os.environ.get("SUDO_USER")
-        home = Path(f"/home/{user}") if user else Path(os.environ.get("HOME", "/home/dennis"))
-        paths.append(home / ".config/palm-ir-remapper/keymap.ini")
+        paths.append(user_config_dir() / "keymap.ini")
     if not config.read(paths):
         raise RuntimeError(f"cannot read mapping config: {paths}")
     return config
@@ -57,6 +63,14 @@ def load_config(path: Path | None):
 
 def load_templates(path: Path) -> dict[str, list[tuple[int, ...]]]:
     data = json.loads(path.read_text())
+    user_path = user_config_dir() / "palm_ir_templates.json"
+    if user_path.exists() and user_path.resolve() != path.resolve():
+        try:
+            user_data = json.loads(user_path.read_text())
+            if isinstance(user_data, dict):
+                data.update(user_data)
+        except Exception as exc:
+            print(f"warning: failed to read {user_path}: {exc}", flush=True)
     return {name: [tuple(int(v) for v in sample) for sample in samples]
             for name, samples in data.items()}
 
@@ -171,16 +185,96 @@ def live(args, templates, config):
                 with uinput_lock:
                     for code in codes:
                         ui.write(ecodes.EV_KEY, code, 1)
-                    ui.syn()
+                        ui.syn()
+                        time.sleep(0.004)
                     for code in reversed(codes):
                         ui.write(ecodes.EV_KEY, code, 0)
-                    ui.syn()
+                        ui.syn()
+                        time.sleep(0.004)
         elif value.startswith("KEY_"):
             emit(key_codes.get(value, 0))
 
+    calib_mode = "live"
+    calib_seq = -1
+    calib_last_cmd_mtime = 0.0
+    calib_last_capture = 0.0
+    user_keymap_path = user_config_dir() / "keymap.ini"
+    user_templates_path = user_config_dir() / "palm_ir_templates.json"
+    last_keymap_mtime = user_keymap_path.stat().st_mtime if user_keymap_path.exists() else 0.0
+    last_templates_mtime = user_templates_path.stat().st_mtime if user_templates_path.exists() else 0.0
+
+    def reload_runtime_data():
+        nonlocal templates, base, fn, actions, options, limit_us, guard, shift_mode, fn_mode
+        try:
+            new_cfg = load_config(args.config)
+            base = dict(new_cfg.items("base")) if new_cfg.has_section("base") else {}
+            fn = dict(new_cfg.items("fn")) if new_cfg.has_section("fn") else {}
+            actions = dict(new_cfg.items("actions")) if new_cfg.has_section("actions") else {}
+            options = dict(new_cfg.items("options")) if new_cfg.has_section("options") else {}
+            limit_us = float(options.get("match_limit_us", "45"))
+            guard = int(options.get("repeat_guard_ms", "150")) / 1000
+            shift_mode = options.get("shift_mode", "oneshot")
+            fn_mode = options.get("fn_mode", "oneshot")
+            templates = load_templates(args.templates)
+            print(f"Reloaded config and {len(templates)} templates", flush=True)
+        except Exception as exc:
+            print(f"Reload failed: {exc}", flush=True)
+
+    def poll_control_files():
+        nonlocal calib_mode, calib_seq, calib_last_cmd_mtime, calib_last_capture
+        nonlocal last_keymap_mtime, last_templates_mtime
+        if CALIB_CMD_PATH.exists():
+            try:
+                mtime = CALIB_CMD_PATH.stat().st_mtime
+                if mtime != calib_last_cmd_mtime:
+                    calib_last_cmd_mtime = mtime
+                    cmd = json.loads(CALIB_CMD_PATH.read_text())
+                    mode = str(cmd.get("mode", "live"))
+                    seq = int(cmd.get("seq", 0))
+                    if mode == "capture":
+                        if seq != calib_seq or calib_mode != "capture":
+                            calib_seq = seq
+                            calib_last_capture = 0.0
+                            CALIB_EVENTS_PATH.write_text("")
+                            os.chmod(CALIB_EVENTS_PATH, 0o644)
+                        calib_mode = "capture"
+                    elif mode == "reload":
+                        calib_mode = "live"
+                        reload_runtime_data()
+                    else:
+                        calib_mode = "live"
+            except Exception:
+                pass
+        elif calib_mode != "live":
+            calib_mode = "live"
+
+        try:
+            km_mtime = user_keymap_path.stat().st_mtime if user_keymap_path.exists() else 0.0
+            tp_mtime = user_templates_path.stat().st_mtime if user_templates_path.exists() else 0.0
+            if km_mtime != last_keymap_mtime or tp_mtime != last_templates_mtime:
+                last_keymap_mtime = km_mtime
+                last_templates_mtime = tp_mtime
+                reload_runtime_data()
+        except Exception:
+            pass
+
     def classify(start, pulse_widths):
-        nonlocal shift_latched, fn_latched
+        nonlocal shift_latched, fn_latched, calib_last_capture
         if start is None or not pulse_widths:
+            return
+        poll_control_files()
+        if calib_mode == "capture":
+            now = time.monotonic()
+            if len(pulse_widths) >= 3 and (now - calib_last_capture) >= 0.45:
+                calib_last_capture = now
+                record = {"seq": calib_seq, "ts": round(now, 3), "widths": list(pulse_widths)}
+                try:
+                    with CALIB_EVENTS_PATH.open("a") as f:
+                        f.write(json.dumps(record) + "\n")
+                    os.chmod(CALIB_EVENTS_PATH, 0o644)
+                except Exception:
+                    pass
+                print(f"calib seq={calib_seq} widths={list(pulse_widths)}", flush=True)
             return
         label, error = match(tuple(pulse_widths), templates, limit_us)
         if label is None:
@@ -209,10 +303,13 @@ def live(args, templates, config):
         value = (fn if use_fn else base).get(label, "")
         if label in actions and not use_fn:
             value = actions[label]
-        if shift_latched and value.startswith("KEY_"):
-            value = "chord:KEY_LEFTSHIFT+" + value
-        if shift_latched and value.startswith("chord:"):
-            value = "chord:KEY_LEFTSHIFT+" + value[6:]
+        if shift_latched:
+            if value.startswith("KEY_"):
+                value = "chord:KEY_LEFTSHIFT+" + value
+            elif value.startswith("key:"):
+                value = "chord:KEY_LEFTSHIFT+" + value[4:]
+            elif value.startswith("chord:") and "KEY_LEFTSHIFT" not in value:
+                value = "chord:KEY_LEFTSHIFT+" + value[6:]
         emit_value(value)
         print(f"{label} -> {value or '(disabled)'} ({error:.0f}us)", flush=True)
         if shift_mode == "oneshot":
@@ -281,6 +378,7 @@ def live(args, templates, config):
                 if widths:
                     classify(first_fall, widths)
                     widths, first_fall, last_fall, pending_fall, last_rise = [], None, None, None, None
+                poll_control_files()
                 if process.poll() is not None:
                     break
                 continue

@@ -46,6 +46,9 @@ struct EvdevKeypad {
     bool router_event_pending{false};
     uint32_t router_key{0};
     bool router_pressed{false};
+    bool shift_left{false};
+    bool shift_right{false};
+    bool caps_lock{false};
 };
 #endif
 
@@ -183,7 +186,8 @@ void key_event_cb(lv_event_t* event) {
 }
 
 #if !USE_DESKTOP
-uint32_t map_evdev_key(uint16_t code) {
+uint32_t map_evdev_key(uint16_t code, bool shifted, bool caps_lock) {
+    const bool upper = shifted ^ caps_lock;
     switch (code) {
         case KEY_ESC:
             return LV_KEY_ESC;
@@ -204,34 +208,34 @@ uint32_t map_evdev_key(uint16_t code) {
             return LV_KEY_BACKSPACE;
         case KEY_SPACE:
             return ' ';
-#define MAP_LETTER(letter) case KEY_##letter: return #letter[0] + ('a' - 'A')
+#define MAP_LETTER(letter) case KEY_##letter: return upper ? #letter[0] : (#letter[0] + ('a' - 'A'))
         MAP_LETTER(A); MAP_LETTER(B); MAP_LETTER(C); MAP_LETTER(D); MAP_LETTER(E); MAP_LETTER(F);
         MAP_LETTER(G); MAP_LETTER(H); MAP_LETTER(I); MAP_LETTER(J); MAP_LETTER(K); MAP_LETTER(L);
         MAP_LETTER(M); MAP_LETTER(N); MAP_LETTER(O); MAP_LETTER(P); MAP_LETTER(Q); MAP_LETTER(R);
         MAP_LETTER(S); MAP_LETTER(T); MAP_LETTER(U); MAP_LETTER(V); MAP_LETTER(W); MAP_LETTER(X);
         MAP_LETTER(Y); MAP_LETTER(Z);
 #undef MAP_LETTER
-        case KEY_0: return '0';
-        case KEY_1: return '1';
-        case KEY_2: return '2';
-        case KEY_3: return '3';
-        case KEY_4: return '4';
-        case KEY_5: return '5';
-        case KEY_6: return '6';
-        case KEY_7: return '7';
-        case KEY_8: return '8';
-        case KEY_9: return '9';
-        case KEY_COMMA: return ',';
-        case KEY_DOT: return '.';
-        case KEY_MINUS: return '-';
-        case KEY_EQUAL: return '=';
-        case KEY_SEMICOLON: return ';';
-        case KEY_APOSTROPHE: return '\'';
-        case KEY_BACKSLASH: return '\\';
-        case KEY_LEFTBRACE: return '[';
-        case KEY_RIGHTBRACE: return ']';
-        case KEY_SLASH: return '/';
-        case KEY_GRAVE: return '`';
+        case KEY_0: return shifted ? ')' : '0';
+        case KEY_1: return shifted ? '!' : '1';
+        case KEY_2: return shifted ? '@' : '2';
+        case KEY_3: return shifted ? '#' : '3';
+        case KEY_4: return shifted ? '$' : '4';
+        case KEY_5: return shifted ? '%' : '5';
+        case KEY_6: return shifted ? '^' : '6';
+        case KEY_7: return shifted ? '&' : '7';
+        case KEY_8: return shifted ? '*' : '8';
+        case KEY_9: return shifted ? '(' : '9';
+        case KEY_COMMA: return shifted ? '<' : ',';
+        case KEY_DOT: return shifted ? '>' : '.';
+        case KEY_MINUS: return shifted ? '_' : '-';
+        case KEY_EQUAL: return shifted ? '+' : '=';
+        case KEY_SEMICOLON: return shifted ? ':' : ';';
+        case KEY_APOSTROPHE: return shifted ? '"' : '\'';
+        case KEY_BACKSLASH: return shifted ? '|' : '\\';
+        case KEY_LEFTBRACE: return shifted ? '{' : '[';
+        case KEY_RIGHTBRACE: return shifted ? '}' : ']';
+        case KEY_SLASH: return shifted ? '?' : '/';
+        case KEY_GRAVE: return shifted ? '~' : '`';
         case KEY_DELETE: return kKeyDelete;
         case KEY_HOME: return kKeyHome;
         case KEY_END: return kKeyEnd;
@@ -292,7 +296,16 @@ void evdev_read_cb(lv_indev_t* indev, lv_indev_data_t* data) {
             continue;
         }
 
-        const auto key = map_evdev_key(input.code);
+        if (input.code == KEY_LEFTSHIFT) {
+            keypad->shift_left = (input.value != 0);
+        } else if (input.code == KEY_RIGHTSHIFT) {
+            keypad->shift_right = (input.value != 0);
+        } else if (input.code == KEY_CAPSLOCK && input.value == 1) {
+            keypad->caps_lock = !keypad->caps_lock;
+        }
+
+        const bool shifted = keypad->shift_left || keypad->shift_right;
+        const auto key = map_evdev_key(input.code, shifted, keypad->caps_lock);
         if (!key || input.value == 2) {
             continue;
         }
