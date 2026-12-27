@@ -76,17 +76,43 @@ def load_templates(path: Path) -> dict[str, list[tuple[int, ...]]]:
             for name, samples in data.items()}
 
 
-def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | None, float]:
-    candidates = []
+def cumulative_edges(widths: tuple[float, ...] | list[float]) -> tuple[float, ...]:
+    total = 0.0
+    out = []
+    for w in widths:
+        total += w
+        out.append(total)
+    return tuple(out)
+
+
+def burst_error(a: tuple[float, ...], b: tuple[float, ...]) -> float:
+    n = len(a)
+    raw_err = sum(abs(x - y) for x, y in zip(a, b)) / n
+    ca, cb = cumulative_edges(a), cumulative_edges(b)
+    cum_err = sum(abs(x - y) for x, y in zip(ca, cb)) / n
+    return 0.7 * cum_err + 0.3 * raw_err
+
+
+def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | None, float, float, int]:
+    best_per_label: dict[str, tuple[float, int]] = {}
     for label, samples in templates.items():
-        for sample in samples:
+        for idx, sample in enumerate(samples):
             if len(widths) == len(sample):
-                error = sum(abs(a - b) for a, b in zip(widths, sample)) / len(widths)
-                candidates.append((error, label))
-    if not candidates:
-        return None, float("inf")
-    error, label = min(candidates)
-    return (label if error <= limit_us else None), error
+                error = burst_error(widths, sample)
+                prev = best_per_label.get(label)
+                if prev is None or error < prev[0]:
+                    best_per_label[label] = (error, idx)
+    if not best_per_label:
+        return None, float("inf"), float("inf"), -1
+    ranked = sorted((err, label, idx) for label, (err, idx) in best_per_label.items())
+    error, label, idx = ranked[0]
+    second_err = ranked[1][0] if len(ranked) > 1 else float("inf")
+    if error > limit_us:
+        return None, error, second_err, -1
+    # Require a margin on noisy matches so ambiguous bursts don't misfire.
+    if error > 12.0 and (second_err - error) < 6.0:
+        return None, error, second_err, -1
+    return label, error, second_err, idx
 
 
 def parse_lines(lines) -> list[Burst]:
@@ -125,7 +151,7 @@ def replay(path: Path, templates, limit_us: float) -> int:
     bursts = parse_lines(path.open())
     hits = 0
     for burst in bursts:
-        label, error = match(burst.widths_us, templates, limit_us)
+        label, error, _, _ = match(burst.widths_us, templates, limit_us)
         if label:
             hits += 1
             print(f"{burst.start:.3f} {label:12s} error={error:.1f}us")
@@ -318,11 +344,17 @@ def live(args, templates, config):
             return
         if is_release_or_glued(pulse_widths):
             return
-        label, error = match(tuple(pulse_widths), templates, limit_us)
+        label, error, second_err, sample_idx = match(tuple(pulse_widths), templates, limit_us)
         if label is None:
             if args.verbose:
                 print(f"raw {tuple(pulse_widths)}", flush=True)
             return
+        # Gentle adaptive drift tracking (EMA) for unambiguous, high-confidence hits.
+        if error <= 10.0 and (second_err - error) >= 15.0 and sample_idx >= 0:
+            old = templates[label][sample_idx]
+            templates[label][sample_idx] = tuple(
+                0.95 * o + 0.05 * w for o, w in zip(old, pulse_widths)
+            )
         now = time.monotonic()
         if now - last_emit.get(label, -1) < guard:
             return

@@ -137,22 +137,31 @@ std::vector<int> median_template(const std::vector<std::vector<int>>& taps) {
     return med;
 }
 
+double burst_distance(const std::vector<int>& a, const std::vector<int>& b) {
+    if (a.size() != b.size() || a.empty()) return 1e9;
+    double raw_sum = 0.0;
+    double cum_sum = 0.0;
+    long ca = 0, cb = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        raw_sum += std::abs(a[i] - b[i]);
+        ca += a[i];
+        cb += b[i];
+        cum_sum += std::abs(ca - cb);
+    }
+    const double n = static_cast<double>(a.size());
+    return 0.7 * (cum_sum / n) + 0.3 * (raw_sum / n);
+}
+
 std::vector<std::vector<int>> cluster_templates(const std::vector<std::vector<int>>& taps) {
     std::vector<std::vector<std::vector<int>>> clusters;
     for (const auto& tap : taps) {
         bool placed = false;
         for (auto& cluster : clusters) {
             const auto& ref = cluster.front();
-            if (ref.size() == tap.size()) {
-                long diff = 0;
-                for (size_t i = 0; i < ref.size(); ++i) {
-                    diff += std::abs(ref[i] - tap[i]);
-                }
-                if (diff / static_cast<long>(ref.size()) <= 45) {
-                    cluster.push_back(tap);
-                    placed = true;
-                    break;
-                }
+            if (ref.size() == tap.size() && burst_distance(ref, tap) <= 35.0) {
+                cluster.push_back(tap);
+                placed = true;
+                break;
             }
         }
         if (!placed) {
@@ -168,12 +177,7 @@ std::vector<std::vector<int>> cluster_templates(const std::vector<std::vector<in
 }
 
 bool is_near_duplicate(const std::vector<int>& a, const std::vector<int>& b) {
-    if (a.size() != b.size() || a.empty()) return false;
-    long diff = 0;
-    for (size_t i = 0; i < a.size(); ++i) {
-        diff += std::abs(a[i] - b[i]);
-    }
-    return (diff / static_cast<long>(a.size())) <= 15;
+    return burst_distance(a, b) <= 15.0;
 }
 
 std::string format_burst_summary(const std::vector<int>& widths) {
@@ -282,13 +286,16 @@ void AppleScreen::stop_calibration(bool save_results) {
     }
     calib_mode_ = false;
     if (save_results && !calib_results_.empty()) {
-        std::string error;
-        if (save_calibrated_templates(&error)) {
-            status_ = "Saved " + std::to_string(calib_results_.size()) + " key(s) & reloaded";
+        std::string note;
+        if (save_calibrated_templates(&note)) {
+            status_ = "Saved " + std::to_string(calib_results_.size()) + " key(s)";
+            if (!note.empty()) {
+                status_ += " (" + note + ")";
+            }
             ++calib_seq_;
             write_calib_cmd("reload");
         } else {
-            status_ = "Calib save failed: " + error;
+            status_ = "Calib save failed: " + note;
             ++calib_seq_;
             write_calib_cmd("live");
         }
@@ -307,6 +314,7 @@ bool AppleScreen::save_calibrated_templates(std::string* error) {
     for (auto& entry : existing_user) {
         merged[entry.first] = std::move(entry.second);
     }
+    size_t skipped_collisions = 0;
     for (const auto& entry : calib_results_) {
         if (calib_append_mode_) {
             auto& existing = merged[entry.first];
@@ -318,13 +326,31 @@ bool AppleScreen::save_calibrated_templates(std::string* error) {
                         break;
                     }
                 }
-                if (!dup) {
-                    existing.push_back(sample);
+                if (dup) continue;
+                // Cross-key collision guard: don't append a sample that matches another key.
+                bool collides = false;
+                for (const auto& other : merged) {
+                    if (other.first == entry.first) continue;
+                    for (const auto& other_sample : other.second) {
+                        if (burst_distance(other_sample, sample) <= 15.0) {
+                            collides = true;
+                            break;
+                        }
+                    }
+                    if (collides) break;
                 }
+                if (collides) {
+                    ++skipped_collisions;
+                    continue;
+                }
+                existing.push_back(sample);
             }
         } else {
             merged[entry.first] = entry.second;
         }
+    }
+    if (skipped_collisions > 0 && error) {
+        *error = "skipped " + std::to_string(skipped_collisions) + " colliding sample(s)";
     }
 
     const auto fs_path = std::filesystem::path(user_path);
