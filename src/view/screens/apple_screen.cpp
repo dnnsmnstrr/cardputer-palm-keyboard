@@ -305,8 +305,8 @@ void AppleScreen::stop_calibration(bool save_results) {
         }
     } else {
         ++calib_seq_;
-        write_calib_cmd("live");
-        status_ = save_results ? "No keys calibrated" : "Calibration cancelled";
+        write_calib_cmd("reload");
+        status_ = "Calibration done";
     }
     refresh();
 }
@@ -460,6 +460,11 @@ void AppleScreen::poll_calibration() {
                         if (!med.empty()) {
                             calib_results_[finished_label] = {med};
                         }
+                    }
+                    // Auto-save immediately so exiting with ESC never discards completed keys.
+                    std::string note;
+                    if (save_calibrated_templates(&note)) {
+                        calib_results_.clear();
                     }
                 }
                 if (index_ + 1 < settings_.key_order.size()) {

@@ -146,12 +146,15 @@ def match(
         masks = wave_index.get(label)
         for idx, sample in enumerate(samples):
             tw = masks[idx] if masks and idx < len(masks) else burst_to_bitmask(sample)
-            # 38kHz demodulators frequently drop marginal ~90us pulses but rarely invent pulses.
             extra = popcount(bw & ~tw)
             missing = popcount(~bw & tw)
-            score = 1.5 * extra + 0.7 * missing + 0.006 * abs(widths[0] - sample[0])
             if len(widths) == len(sample):
-                score += 0.015 * burst_error(widths, sample)
+                # Same pulse count: symmetric bin cost + exact timing refinement so wider pulses (W)
+                # don't swallow narrower pulses (D) on a 1-bin edge jitter.
+                score = 1.0 * (extra + missing) + 0.05 * burst_error(widths, sample)
+            else:
+                # Pulse dropout case: 38kHz demodulator drops marginal ~90us pulses, rarely invents them.
+                score = 1.5 * extra + 0.7 * missing + 0.006 * abs(widths[0] - sample[0])
             prev = best_per_label.get(label)
             if prev is None or score < prev[0]:
                 best_per_label[label] = (score, idx)
