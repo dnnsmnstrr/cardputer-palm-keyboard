@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""Read Palm IR key patterns on CardputerZero and emit configurable Linux keys."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import json
+import os
+import signal
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+LOCAL_CONFIG = ROOT / "config/keymap.ini"
+if not LOCAL_CONFIG.exists():
+    LOCAL_CONFIG = ROOT / "work/palm-ir-remapper/config/keymap.ini"
+if not LOCAL_CONFIG.exists():
+    LOCAL_CONFIG = ROOT / "palm-ir-remapper-default-keymap.ini"
+SYSTEM_ROOT = Path("/usr/share/APPLaunch/share/palm-ir-remapper")
+LOCAL_TEMPLATES = ROOT / "config/palm_ir_templates.json"
+if not LOCAL_TEMPLATES.exists():
+    LOCAL_TEMPLATES = ROOT / "work/palm-ir-remapper/config/palm_ir_templates.json"
+if not LOCAL_TEMPLATES.exists():
+    LOCAL_TEMPLATES = ROOT / "palm-ir-pulse-templates.json"
+DEFAULT_TEMPLATES = SYSTEM_ROOT / "palm_ir_templates.json" if (SYSTEM_ROOT / "palm_ir_templates.json").exists() else LOCAL_TEMPLATES
+
+
+@dataclass
+class Burst:
+    start: float
+    widths_us: tuple[int, ...]
+
+
+def load_config(path: Path | None):
+    config = configparser.ConfigParser(interpolation=None)
+    config.optionxform = str
+    paths = []
+    if path:
+        paths.append(path)
+    else:
+        system = SYSTEM_ROOT / "keymap.ini"
+        paths.append(system if system.exists() else LOCAL_CONFIG)
+        user = os.environ.get("SUDO_USER")
+        home = Path(f"/home/{user}") if user else Path(os.environ.get("HOME", "/home/dennis"))
+        paths.append(home / ".config/palm-ir-remapper/keymap.ini")
+    if not config.read(paths):
+        raise RuntimeError(f"cannot read mapping config: {paths}")
+    return config
+
+
+def load_templates(path: Path) -> dict[str, list[tuple[int, ...]]]:
+    data = json.loads(path.read_text())
+    return {name: [tuple(int(v) for v in sample) for sample in samples]
+            for name, samples in data.items()}
+
+
+def match(widths: tuple[int, ...], templates, limit_us: float) -> tuple[str | None, float]:
+    candidates = []
+    for label, samples in templates.items():
+        for sample in samples:
+            if len(widths) == len(sample):
+                error = sum(abs(a - b) for a, b in zip(widths, sample)) / len(widths)
+                candidates.append((error, label))
+    if not candidates:
+        return None, float("inf")
+    error, label = min(candidates)
+    return (label if error <= limit_us else None), error
+
+
+def parse_lines(lines) -> list[Burst]:
+    bursts, widths = [], []
+    first_fall = last_fall = pending_fall = None
+
+    def finish():
+        nonlocal widths, first_fall, last_fall, pending_fall
+        if widths and first_fall is not None:
+            bursts.append(Burst(first_fall, tuple(widths)))
+        widths = []
+        first_fall = last_fall = pending_fall = None
+
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 2:
+            continue
+        timestamp = float(parts[0])
+        if parts[1] == "falling":
+            if last_fall is not None and timestamp - last_fall > 0.02:
+                finish()
+            if first_fall is None:
+                first_fall = timestamp
+            last_fall = pending_fall = timestamp
+        elif parts[1] == "rising" and pending_fall is not None:
+            widths.append(round((timestamp - pending_fall) * 1_000_000))
+            pending_fall = None
+    finish()
+    return bursts
+
+
+def replay(path: Path, templates, limit_us: float) -> int:
+    bursts = parse_lines(path.open())
+    hits = 0
+    for burst in bursts:
+        label, error = match(burst.widths_us, templates, limit_us)
+        if label:
+            hits += 1
+            print(f"{burst.start:.3f} {label:12s} error={error:.1f}us")
+    print(f"matched {hits} key-like bursts out of {len(bursts)} captured bursts")
+    return hits
+
+
+def live(args, templates, config):
+    from evdev import InputDevice, UInput, ecodes
+
+    base = dict(config.items("base")) if config.has_section("base") else {}
+    fn = dict(config.items("fn")) if config.has_section("fn") else {}
+    actions = dict(config.items("actions")) if config.has_section("actions") else {}
+    options = dict(config.items("options")) if config.has_section("options") else {}
+    limit_us = float(options.get("match_limit_us", "45"))
+    guard = int(options.get("repeat_guard_ms", "150")) / 1000
+    shift_mode, fn_mode = options.get("shift_mode", "oneshot"), options.get("fn_mode", "oneshot")
+    key_codes = {name: getattr(ecodes, name) for name in dir(ecodes) if name.startswith("KEY_")}
+
+    if not args.dry_run and not Path("/dev/uinput").exists():
+        raise RuntimeError("/dev/uinput is missing")
+    device = "ir-receiver@d"
+    driver = Path("/sys/bus/platform/drivers/gpio_ir_recv")
+    unbind, bind = driver / "unbind", driver / "bind"
+    was_bound = (Path("/sys/bus/platform/devices") / device / "driver").exists()
+    if was_bound:
+        unbind.write_text(device)
+
+    ui = process = physical = mirror_thread = None
+    capture_file = args.capture_log.open("w", buffering=1) if args.capture_log else None
+    stop_mirror = threading.Event()
+    uinput_lock = threading.Lock()
+    alias = Path("/dev/input/by-path/platform-3f804000.i2c-event")
+    old_alias_target = None
+    alias_redirected = False
+    widths, first_fall, last_fall, pending_fall = [], None, None, None
+    last_emit = {}
+    shift_latched = fn_latched = False
+
+    def emit(code):
+        if ui is None:
+            return
+        with uinput_lock:
+            ui.write(ecodes.EV_KEY, code, 1)
+            ui.syn()
+            ui.write(ecodes.EV_KEY, code, 0)
+            ui.syn()
+
+    def emit_value(value):
+        if not value:
+            return
+        if value.startswith("key:"):
+            emit(key_codes.get(value[4:], 0))
+        elif value.startswith("chord:"):
+            codes = [key_codes.get(part, 0) for part in value[6:].split("+")]
+            codes = [code for code in codes if code]
+            if ui is not None and codes:
+                with uinput_lock:
+                    for code in codes:
+                        ui.write(ecodes.EV_KEY, code, 1)
+                    ui.syn()
+                    for code in reversed(codes):
+                        ui.write(ecodes.EV_KEY, code, 0)
+                    ui.syn()
+        elif value.startswith("KEY_"):
+            emit(key_codes.get(value, 0))
+
+    def classify(start, pulse_widths):
+        nonlocal shift_latched, fn_latched
+        if start is None or not pulse_widths:
+            return
+        label, error = match(tuple(pulse_widths), templates, limit_us)
+        if label is None:
+            if args.verbose:
+                print(f"raw {tuple(pulse_widths)}", flush=True)
+            return
+        now = time.monotonic()
+        if now - last_emit.get(label, -1) < guard:
+            return
+        last_emit[label] = now
+        if label in ("LeftShift", "RightShift"):
+            if shift_mode == "toggle":
+                shift_latched = not shift_latched
+            else:
+                shift_latched = True
+            print(f"Shift {'on' if shift_latched else 'off'} ({error:.0f}us)", flush=True)
+            return
+        if label == "Fn":
+            if fn_mode == "toggle":
+                fn_latched = not fn_latched
+            else:
+                fn_latched = True
+            print(f"Fn {'on' if fn_latched else 'off'} ({error:.0f}us)", flush=True)
+            return
+        use_fn = fn_latched
+        value = (fn if use_fn else base).get(label, "")
+        if label in actions and not use_fn:
+            value = actions[label]
+        if shift_latched and value.startswith("KEY_"):
+            value = "chord:KEY_LEFTSHIFT+" + value
+        if shift_latched and value.startswith("chord:"):
+            value = "chord:KEY_LEFTSHIFT+" + value[6:]
+        emit_value(value)
+        print(f"{label} -> {value or '(disabled)'} ({error:.0f}us)", flush=True)
+        if shift_mode == "oneshot":
+            shift_latched = False
+        if fn_mode == "oneshot":
+            fn_latched = False
+
+    try:
+        if not args.dry_run:
+            if args.composite:
+                if not alias.is_symlink():
+                    raise RuntimeError(f"expected input symlink at {alias}")
+                old_alias_target = os.readlink(alias)
+                physical = InputDevice(str(alias))
+                capabilities = physical.capabilities(absinfo=True)
+                capabilities.pop(ecodes.EV_SYN, None)
+                capabilities.pop(ecodes.EV_FF, None)
+                codes = set(capabilities.get(ecodes.EV_KEY, []))
+                codes.discard(ecodes.KEY_RESERVED)
+                for value in list(base.values()) + list(fn.values()) + list(actions.values()):
+                    for part in value.removeprefix("chord:").split("+"):
+                        code = key_codes.get(part.removeprefix("key:"), 0)
+                        if code:
+                            codes.add(code)
+                codes.update([ecodes.KEY_LEFTSHIFT, ecodes.KEY_RIGHTSHIFT])
+                capabilities[ecodes.EV_KEY] = sorted(codes)
+                ui = UInput(events=capabilities, name="Cardputer keyboard + Palm IR")
+                alias.unlink()
+                os.symlink(f"../{Path(ui.device.path).name}", alias)
+                alias_redirected = True
+
+                def mirror_physical_keys():
+                    try:
+                        for event in physical.read_loop():
+                            if stop_mirror.is_set():
+                                return
+                            if event.type == ecodes.EV_SYN:
+                                if event.code == ecodes.SYN_REPORT:
+                                    with uinput_lock:
+                                        ui.syn()
+                            else:
+                                with uinput_lock:
+                                    ui.write(event.type, event.code, event.value)
+                    except (OSError, ValueError):
+                        return
+
+                mirror_thread = threading.Thread(target=mirror_physical_keys, daemon=True)
+                mirror_thread.start()
+            else:
+                configured = set(base.values()) | set(fn.values()) | set(actions.values())
+                codes = {code for name, code in key_codes.items() if name in configured}
+                ui = UInput({ecodes.EV_KEY: sorted(codes)}, name="Palm IR keyboard")
+        stdbuf = shutil.which("stdbuf")
+        command = ([stdbuf, "-oL"] if stdbuf else []) + ["gpiomon", "-c", "gpiochip0", "--event-clock", "monotonic", "13"]
+        process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+        def terminate_as_interrupt(_signum, _frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM, terminate_as_interrupt)
+        print("GPIO13 listening; Fn and Shift use one-shot modifiers", flush=True)
+        assert process.stdout is not None
+        for line in process.stdout:
+            if capture_file:
+                capture_file.write(line)
+            parts = line.split()
+            if len(parts) < 2:
+                continue
+            timestamp = float(parts[0])
+            if parts[1] == "falling":
+                if last_fall is not None and timestamp - last_fall > 0.02:
+                    classify(first_fall, widths)
+                    widths, first_fall = [], None
+                if first_fall is None:
+                    first_fall = timestamp
+                pending_fall = last_fall = timestamp
+            elif parts[1] == "rising" and pending_fall is not None:
+                widths.append(round((timestamp - pending_fall) * 1_000_000))
+                pending_fall = None
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if process is not None:
+            process.terminate()
+            process.wait(timeout=2)
+        if capture_file:
+            capture_file.close()
+        classify(first_fall, widths)
+        stop_mirror.set()
+        if physical is not None:
+            physical.close()
+        if mirror_thread is not None:
+            mirror_thread.join(timeout=1)
+        if ui is not None:
+            ui.close()
+        if alias_redirected and old_alias_target is not None:
+            try:
+                alias.unlink()
+            except FileNotFoundError:
+                pass
+            os.symlink(old_alias_target, alias)
+        if was_bound:
+            bind.write_text(device)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--templates", type=Path, default=DEFAULT_TEMPLATES)
+    parser.add_argument("--replay", type=Path)
+    parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--verbose", action="store_true")
+    parser.add_argument("--composite", action="store_true")
+    parser.add_argument("--capture-log", type=Path)
+    args = parser.parse_args()
+    config, templates = load_config(args.config), load_templates(args.templates)
+    limit = float(config.get("options", "match_limit_us", fallback="45"))
+    if args.replay:
+        return replay(args.replay, templates, limit)
+    live(args, templates, config)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
