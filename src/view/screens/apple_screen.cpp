@@ -231,7 +231,13 @@ void AppleScreen::build_content(lv_obj_t* content) {
     const lv_font_t* help_font = assets().load_standard_font(12, app::StandardFontWeight::Regular);
     lv_obj_set_style_text_font(title_, title_font ? title_font : &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_font(detail_, body_font ? body_font : &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_font(test_area_, body_font ? body_font : &lv_font_montserrat_14, 0);
+    const lv_font_t* ta_font = body_font ? body_font : &lv_font_montserrat_14;
+    lv_obj_set_style_text_font(test_area_, ta_font, 0);
+    lv_obj_set_style_text_font(test_area_, ta_font, LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_text_font(test_area_, ta_font, LV_PART_CURSOR);
+    if (lv_obj_t* ta_label = lv_textarea_get_label(test_area_)) {
+        lv_obj_set_style_text_font(ta_label, ta_font, 0);
+    }
     lv_obj_set_style_text_font(help_, help_font ? help_font : &lv_font_montserrat_12, 0);
     lv_obj_set_width(title_, LV_PCT(100));
     lv_obj_set_width(detail_, LV_PCT(100));
@@ -239,11 +245,11 @@ void AppleScreen::build_content(lv_obj_t* content) {
     lv_obj_set_width(help_, LV_PCT(100));
     lv_label_set_long_mode(title_, LV_LABEL_LONG_DOT);
     lv_label_set_long_mode(detail_, LV_LABEL_LONG_DOT);
-    lv_textarea_set_placeholder_text(test_area_, "Press any key to test...");
     lv_textarea_set_max_length(test_area_, 256);
-    lv_obj_set_style_pad_top(test_area_, 10, 0);
+    lv_obj_set_style_pad_top(test_area_, 8, 0);
     lv_obj_set_style_pad_bottom(test_area_, 6, 0);
     lv_obj_set_style_pad_hor(test_area_, 6, 0);
+    lv_textarea_set_cursor_pos(test_area_, 0);
     lv_obj_add_state(test_area_, LV_STATE_FOCUSED);
     lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
     reactive::bind_theme(title_, view_model().dark_mode_subject(), reactive::ThemeRole::Text);
