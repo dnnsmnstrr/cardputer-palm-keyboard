@@ -235,13 +235,15 @@ void AppleScreen::build_content(lv_obj_t* content) {
     lv_obj_set_style_text_font(help_, help_font ? help_font : &lv_font_montserrat_12, 0);
     lv_obj_set_width(title_, LV_PCT(100));
     lv_obj_set_width(detail_, LV_PCT(100));
-    lv_obj_set_size(test_area_, LV_PCT(100), 54);
+    lv_obj_set_size(test_area_, LV_PCT(100), 58);
     lv_obj_set_width(help_, LV_PCT(100));
     lv_label_set_long_mode(title_, LV_LABEL_LONG_DOT);
     lv_label_set_long_mode(detail_, LV_LABEL_LONG_DOT);
     lv_textarea_set_placeholder_text(test_area_, "Press any key to test...");
     lv_textarea_set_max_length(test_area_, 256);
-    lv_obj_set_style_pad_all(test_area_, 4, 0);
+    lv_obj_set_style_pad_top(test_area_, 10, 0);
+    lv_obj_set_style_pad_bottom(test_area_, 6, 0);
+    lv_obj_set_style_pad_hor(test_area_, 6, 0);
     lv_obj_add_state(test_area_, LV_STATE_FOCUSED);
     lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
     reactive::bind_theme(title_, view_model().dark_mode_subject(), reactive::ThemeRole::Text);
