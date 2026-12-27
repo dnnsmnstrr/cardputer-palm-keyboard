@@ -183,6 +183,49 @@ bool is_near_duplicate(const std::vector<int>& a, const std::vector<int>& b) {
     return burst_distance(a, b) <= 15.0;
 }
 
+std::string key_to_linux_name(uint32_t key) {
+    if (key >= 'a' && key <= 'z') {
+        return std::string("KEY_") + static_cast<char>(key - ('a' - 'A'));
+    }
+    if (key >= 'A' && key <= 'Z') {
+        return std::string("KEY_") + static_cast<char>(key);
+    }
+    if (key >= '0' && key <= '9') {
+        return std::string("KEY_") + static_cast<char>(key);
+    }
+    switch (key) {
+        case '\t': return "KEY_TAB";
+        case ' ': return "KEY_SPACE";
+        case LV_KEY_ENTER: return "KEY_ENTER";
+        case LV_KEY_BACKSPACE: return "KEY_BACKSPACE";
+        case LV_KEY_LEFT: return "KEY_LEFT";
+        case LV_KEY_DOWN: return "KEY_DOWN";
+        case LV_KEY_RIGHT: return "KEY_RIGHT";
+        case LV_KEY_UP: return "KEY_UP";
+        case '[': case '{': return "KEY_LEFTBRACE";
+        case ']': case '}': return "KEY_RIGHTBRACE";
+        case '-': case '_': return "KEY_MINUS";
+        case '=': case '+': return "KEY_EQUAL";
+        case ';': case ':': return "KEY_SEMICOLON";
+        case '\'': case '"': return "KEY_APOSTROPHE";
+        case '\\': case '|': return "KEY_BACKSLASH";
+        case ',': case '<': return "KEY_COMMA";
+        case '.': case '>': return "KEY_DOT";
+        case platform::kKeyDelete: return "KEY_DELETE";
+        case platform::kKeyHome: return "KEY_HOME";
+        case platform::kKeyEnd: return "KEY_END";
+        case platform::kKeyPageUp: return "KEY_PAGEUP";
+        case platform::kKeyPageDown: return "KEY_PAGEDOWN";
+        case platform::kKeyShift: return "KEY_LEFTSHIFT";
+        case platform::kKeyCtrl: return "KEY_LEFTCTRL";
+        case platform::kKeyAlt: return "KEY_LEFTALT";
+        case platform::kKeyMeta: return "KEY_LEFTMETA";
+        case platform::kKeyCapsLock: return "KEY_CAPSLOCK";
+        case platform::kKeyFn: return "KEY_FN";
+        default: return "";
+    }
+}
+
 std::string format_burst_summary(const std::vector<int>& widths) {
     if (widths.empty()) return "";
     const size_t pulses = (widths.size() + 1) / 2;
@@ -498,7 +541,7 @@ void AppleScreen::poll_calibration() {
 }
 
 void AppleScreen::poll_bridge_state() {
-    if (!test_mode_) return;
+    if (!test_mode_ && !find_mode_) return;
     std::ifstream in(kBridgeStatePath);
     if (!in) return;
     std::string line;
@@ -537,8 +580,22 @@ void AppleScreen::poll_bridge_state() {
     const bool had_prev = palm_state_seq_ >= 0;
     palm_state_seq_ = seq;
     if (had_prev && !last_mod.empty()) {
-        ++test_event_count_;
-        last_key_name_ = last_mod;
+        if (find_mode_) {
+            const auto space = last_mod.find(' ');
+            const std::string label = space == std::string::npos ? last_mod : last_mod.substr(0, space);
+            const auto it = std::find(settings_.key_order.begin(), settings_.key_order.end(), label);
+            if (it != settings_.key_order.end()) {
+                index_ = static_cast<size_t>(it - settings_.key_order.begin());
+                find_mode_ = false;
+                if (calib_timer_) lv_timer_pause(calib_timer_);
+                status_ = "Found: " + label;
+                refresh();
+                return;
+            }
+        } else {
+            ++test_event_count_;
+            last_key_name_ = last_mod;
+        }
     }
     refresh();
 }
@@ -548,7 +605,7 @@ void AppleScreen::calib_timer_cb(lv_timer_t* timer) {
     if (screen) {
         if (screen->calib_mode_) {
             screen->poll_calibration();
-        } else if (screen->test_mode_) {
+        } else if (screen->test_mode_ || screen->find_mode_) {
             screen->poll_bridge_state();
         }
     }
@@ -599,6 +656,50 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
     }
 
     const uint32_t lower = (key >= 'A' && key <= 'Z') ? (key + ('a' - 'A')) : key;
+
+    if (find_mode_) {
+        if (key == LV_KEY_ESC) {
+            find_mode_ = false;
+            if (calib_timer_) lv_timer_pause(calib_timer_);
+            status_ = "Find cancelled";
+            refresh();
+            return true;
+        }
+        const std::string target_code = key_to_linux_name(key);
+        bool found = false;
+        if (!target_code.empty()) {
+            const auto& active_table = layer_actions_ ? settings_.actions : (layer_fn_ ? settings_.fn : settings_.base);
+            for (size_t i = 0; i < settings_.key_order.size(); ++i) {
+                const auto& label = settings_.key_order[i];
+                const auto it = active_table.find(label);
+                if (it != active_table.end() && it->second == target_code) {
+                    index_ = i;
+                    status_ = "Found: " + label;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                for (size_t i = 0; i < settings_.key_order.size(); ++i) {
+                    const auto& label = settings_.key_order[i];
+                    const auto it = settings_.base.find(label);
+                    if (it != settings_.base.end() && it->second == target_code) {
+                        index_ = i;
+                        status_ = "Found: " + label;
+                        found = true;
+                        break;
+                    }
+                }
+            }
+        }
+        find_mode_ = false;
+        if (calib_timer_) lv_timer_pause(calib_timer_);
+        if (!found) {
+            status_ = std::string("Not mapped: ") + platform::describe_key(key);
+        }
+        refresh();
+        return true;
+    }
 
     if (calib_mode_) {
         if (key == LV_KEY_ESC) {
@@ -702,9 +803,20 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
         } else {
             value = (it == choices.end() || it + 1 == choices.end()) ? choices.front() : *(it + 1);
         }
+    } else if (lower == 'f') {
+        find_mode_ = true;
+        palm_state_seq_ = -1;
+        if (!calib_timer_) {
+            calib_timer_ = lv_timer_create(calib_timer_cb, 100, this);
+        } else {
+            lv_timer_resume(calib_timer_);
+        }
+        poll_bridge_state();
+        refresh();
+        return true;
     } else if (lower == 'm') {
         settings_.shift_mode = settings_.shift_mode == "oneshot" ? "toggle" : "oneshot";
-    } else if (lower == 'f') {
+    } else if (lower == 'n') {
         settings_.fn_mode = settings_.fn_mode == "oneshot" ? "toggle" : "oneshot";
     } else if (lower == 'r') {
         settings_.load();
@@ -747,6 +859,13 @@ void AppleScreen::refresh() {
     }
 
     lv_obj_add_flag(test_area_, LV_OBJ_FLAG_HIDDEN);
+
+    if (find_mode_) {
+        lv_label_set_text(title_, "FIND KEY  (ESC cancel)");
+        lv_label_set_text(detail_, "Press any key to jump to it...");
+        lv_label_set_text(help_, "Works with Palm IR or Cardputer keys");
+        return;
+    }
 
     if (calib_mode_) {
         const auto& label = settings_.key_order[index_];
@@ -791,7 +910,7 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
     const std::string modes = std::string("Bridge: ") + (bridge_running_ ? "ON" : "OFF") +
                               "  S:" + settings_.shift_mode + " F:" + settings_.fn_mode +
-                              "\nTab layer  T test  C/L calib  B bridge";
+                              "\nF find  T test  C/L calib  B bridge";
     lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
 }
 

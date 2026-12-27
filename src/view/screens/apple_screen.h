@@ -45,6 +45,7 @@ private:
     bool layer_fn_{false};
     bool layer_actions_{false};
     bool test_mode_{false};
+    bool find_mode_{false};
     bool calib_mode_{false};
     bool calib_append_mode_{false};
     bool bridge_running_{false};
