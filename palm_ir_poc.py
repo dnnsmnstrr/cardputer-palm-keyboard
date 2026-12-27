@@ -529,7 +529,9 @@ def live(args, templates, config):
         assert process.stdout is not None
         stdout_fd = process.stdout.fileno()
         while True:
-            timeout = 0.008 if widths else 0.05
+            # 6ms silence cleanly separates 5.1ms single-frame MAKE bursts from
+            # 12.0ms double-frame RELEASE bursts (which have only a ~1.8ms internal gap).
+            timeout = 0.006 if widths else 0.05
             ready, _, _ = select.select([stdout_fd], [], [], timeout)
             if not ready:
                 if widths:
@@ -549,7 +551,7 @@ def live(args, templates, config):
                 continue
             timestamp = float(parts[0])
             if parts[1] == "falling":
-                if last_fall is not None and timestamp - last_fall > 0.02:
+                if last_fall is not None and timestamp - last_fall > 0.008:
                     classify(first_fall, widths)
                     widths, first_fall, last_rise = [], None, None
                 if first_fall is None:
@@ -558,14 +560,9 @@ def live(args, templates, config):
                     widths.append(round((timestamp - last_rise) * 1_000_000))
                 pending_fall = last_fall = timestamp
             elif parts[1] == "rising" and pending_fall is not None:
-                pulse_us = round((timestamp - pending_fall) * 1_000_000)
-                widths.append(pulse_us)
+                widths.append(round((timestamp - pending_fall) * 1_000_000))
                 last_rise = timestamp
                 pending_fall = None
-                # Flush immediately when a complete ~5.1ms Palm frame finishes on the 0xC1 stop pulse.
-                if len(widths) >= 3 and 300 <= pulse_us <= 390 and 4600 <= sum(widths) <= 5600:
-                    classify(first_fall, widths)
-                    widths, first_fall, last_fall, last_rise = [], None, None, None
     except KeyboardInterrupt:
         pass
     finally:
