@@ -39,6 +39,7 @@ struct ModifierState {
 };
 
 void init_key_input(lv_display_t* display);
+void reopen_key_input();
 void attach_key_router(lv_indev_t* indev);
 void set_nav_shortcut_mode(bool enabled);
 void register_nav_button(size_t index, lv_obj_t* button);

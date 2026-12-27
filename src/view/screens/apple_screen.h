@@ -47,6 +47,7 @@ private:
     bool test_mode_{false};
     bool calib_mode_{false};
     bool calib_append_mode_{false};
+    bool bridge_running_{false};
     bool saved_{false};
     bool palm_shift_latched_{false};
     bool palm_fn_latched_{false};

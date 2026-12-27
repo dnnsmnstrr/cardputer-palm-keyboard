@@ -45,6 +45,14 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config/template-app.conf"
     DESTINATION "/etc"
     RENAME "palm-ir-remapper.conf"
 )
+install(FILES "${CMAKE_CURRENT_LIST_DIR}/templates/palm-ir-bridge.service"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}/systemd/system"
+)
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/config/palm-ir-bridge.sudoers"
+    DESTINATION "/etc/sudoers.d"
+    RENAME "palm-ir-bridge"
+    PERMISSIONS OWNER_READ GROUP_READ
+)
 
 install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/assets/audio/"
     DESTINATION "${CMAKE_INSTALL_DATADIR}/${APP_NAME}/audio"

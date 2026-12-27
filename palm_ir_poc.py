@@ -7,6 +7,7 @@ import argparse
 import configparser
 import json
 import os
+import pwd
 import select
 import signal
 import shutil
@@ -36,9 +37,21 @@ STATE_PATH = Path("/tmp/palm-ir-state.json")
 
 
 def user_config_dir() -> Path:
+    override = os.environ.get("PALM_IR_CONFIG_DIR")
+    if override:
+        return Path(override)
     user = os.environ.get("SUDO_USER")
-    home = Path(f"/home/{user}") if user else Path(os.environ.get("HOME", "/home/dennis"))
-    return home / ".config/palm-ir-remapper"
+    if user:
+        return Path(f"/home/{user}") / ".config/palm-ir-remapper"
+    if os.geteuid() == 0:
+        for candidate in sorted(Path("/home").glob("*/.config/palm-ir-remapper")):
+            if candidate.is_dir():
+                return candidate
+        try:
+            return Path(pwd.getpwuid(1000).pw_dir) / ".config/palm-ir-remapper"
+        except KeyError:
+            pass
+    return Path(os.environ.get("HOME", "/root")) / ".config/palm-ir-remapper"
 
 
 @dataclass

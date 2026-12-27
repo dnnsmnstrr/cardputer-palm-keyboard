@@ -3,6 +3,7 @@
 #include "remapper_settings.h"
 #include "asset_manager.h"
 #include "bindings.h"
+#include "bridge_control.h"
 #include "linux_input.h"
 
 #include <algorithm>
@@ -198,6 +199,7 @@ std::string format_burst_summary(const std::vector<int>& widths) {
 AppleScreen::AppleScreen(viewmodel::BaseViewModel& view_model, app::AssetManager& assets)
     : BaseScreen(view_model, assets) {
     settings_.load();
+    bridge_running_ = platform::is_bridge_running();
     init();
 }
 
@@ -637,6 +639,20 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
         start_calibration(true);
         return true;
     }
+    if (lower == 'b') {
+        std::string msg;
+        if (bridge_running_) {
+            platform::stop_bridge(&msg);
+        } else {
+            platform::start_bridge(&msg);
+        }
+        platform::reopen_key_input();
+        bridge_running_ = platform::is_bridge_running();
+        status_ = msg;
+        refresh();
+        return true;
+    }
+    status_.clear();
     if (key == LV_KEY_UP || lower == 'w') {
         index_ = (index_ + settings_.key_order.size() - 1) % settings_.key_order.size();
     } else if (key == LV_KEY_DOWN || lower == 's') {
@@ -758,7 +774,9 @@ void AppleScreen::refresh() {
     lv_label_set_text_fmt(title_, "%s  %s  [%u/%u]", layer_actions_ ? "ACTION" : (layer_fn_ ? "FN" : "BASE"), label.c_str(),
                           static_cast<unsigned>(index_ + 1), static_cast<unsigned>(settings_.key_order.size()));
     lv_label_set_text_fmt(detail_, "Emits: %s", value.empty() ? "(disabled)" : value.c_str());
-    const std::string modes = "Shift " + settings_.shift_mode + " / Fn " + settings_.fn_mode + "\nTab layer  T test  C calib  L learn+";
+    const std::string modes = std::string("Bridge: ") + (bridge_running_ ? "ON" : "OFF") +
+                              "  S:" + settings_.shift_mode + " F:" + settings_.fn_mode +
+                              "\nTab layer  T test  C/L calib  B bridge";
     lv_label_set_text(help_, (status_.empty() ? modes : status_).c_str());
 }
 

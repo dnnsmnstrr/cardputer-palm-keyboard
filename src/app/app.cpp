@@ -8,6 +8,7 @@
 
 #include "application_config.h"
 #include "asset_manager.h"
+#include "bridge_control.h"
 #include "help_popup.h"
 #include "logger.h"
 #include "linux_input.h"
@@ -329,6 +330,14 @@ int Application::run() {
     DesktopSimulatorFrame simulator_frame(assets);
     auto* display = simulator_frame.display();
 #else
+    {
+        std::string bridge_msg;
+        if (platform::start_bridge(&bridge_msg)) {
+            LOG_INFO("IR bridge: {}", bridge_msg);
+        } else {
+            LOG_WARN("IR bridge auto-start: {}", bridge_msg);
+        }
+    }
     auto* display = init_device_display();
 #endif
     if (!display) {

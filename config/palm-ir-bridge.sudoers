@@ -1,0 +1,2 @@
+# Allow sudo-group users to start, stop, and check the Palm IR bridge service without a password.
+%sudo ALL=(root) NOPASSWD: /usr/bin/systemctl start palm-ir-bridge.service, /usr/bin/systemctl stop palm-ir-bridge.service, /usr/bin/systemctl is-active palm-ir-bridge.service, /bin/systemctl start palm-ir-bridge.service, /bin/systemctl stop palm-ir-bridge.service, /bin/systemctl is-active palm-ir-bridge.service

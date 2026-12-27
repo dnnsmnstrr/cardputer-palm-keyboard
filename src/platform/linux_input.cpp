@@ -42,6 +42,7 @@ constexpr uint32_t kLongPressMs = 700;
 #if !USE_DESKTOP
 struct EvdevKeypad {
     int fd{-1};
+    std::string path;
     lv_indev_state_t state{LV_INDEV_STATE_RELEASED};
     uint32_t key{0};
     bool router_event_pending{false};
@@ -58,6 +59,8 @@ struct EvdevKeypad {
     bool caps_lock{false};
     bool fn{false};
 };
+
+EvdevKeypad* primary_keypad = nullptr;
 #endif
 
 size_t nav_key_to_index(uint32_t key) {
@@ -359,15 +362,21 @@ void evdev_delete_cb(lv_event_t* event) {
         return;
     }
 
+    if (keypad == primary_keypad) {
+        primary_keypad = nullptr;
+    }
     if (keypad->fd >= 0) {
         close(keypad->fd);
     }
     delete keypad;
 }
 
-lv_indev_t* create_keypad_from_fd(int fd) {
+lv_indev_t* create_keypad_from_fd(int fd, const char* path) {
     auto* keypad = new EvdevKeypad;
     keypad->fd = fd;
+    if (path) {
+        keypad->path = path;
+    }
 
     auto* indev = lv_indev_create();
     if (!indev) {
@@ -381,6 +390,9 @@ lv_indev_t* create_keypad_from_fd(int fd) {
     lv_indev_set_driver_data(indev, keypad);
     lv_indev_add_event_cb(indev, evdev_delete_cb, LV_EVENT_DELETE, nullptr);
     attach_key_router(indev);
+    if (!primary_keypad) {
+        primary_keypad = keypad;
+    }
     return indev;
 }
 
@@ -401,7 +413,7 @@ lv_indev_t* try_create_keypad(const char* path) {
     }
 
     LV_LOG_INFO("using evdev key input %s", path);
-    return create_keypad_from_fd(fd);
+    return create_keypad_from_fd(fd, path);
 }
 
 void discover_keypads(lv_display_t* display) {
@@ -444,6 +456,36 @@ void init_key_input(lv_display_t* display) {
     discover_keypads(display);
 #else
     LV_UNUSED(display);
+#endif
+}
+
+void reopen_key_input() {
+#if !USE_DESKTOP
+    if (!primary_keypad || primary_keypad->path.empty()) {
+        return;
+    }
+    const int new_fd = open(primary_keypad->path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (new_fd < 0) {
+        LV_LOG_WARN("failed to reopen input device %s: %s", primary_keypad->path.c_str(), strerror(errno));
+        return;
+    }
+    if (primary_keypad->fd >= 0) {
+        close(primary_keypad->fd);
+    }
+    primary_keypad->fd = new_fd;
+    primary_keypad->state = LV_INDEV_STATE_RELEASED;
+    primary_keypad->router_event_pending = false;
+    primary_keypad->shift_left = false;
+    primary_keypad->shift_right = false;
+    primary_keypad->ctrl_left = false;
+    primary_keypad->ctrl_right = false;
+    primary_keypad->alt_left = false;
+    primary_keypad->alt_right = false;
+    primary_keypad->meta_left = false;
+    primary_keypad->meta_right = false;
+    primary_keypad->fn = false;
+    active_modifiers = {};
+    LV_LOG_INFO("reopened evdev key input %s", primary_keypad->path.c_str());
 #endif
 }
 

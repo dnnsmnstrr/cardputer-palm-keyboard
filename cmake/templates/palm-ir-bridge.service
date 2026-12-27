@@ -1,0 +1,15 @@
+[Unit]
+Description=Palm IR Keyboard Composite Bridge
+After=local-fs.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/share/APPLaunch/share/palm-ir-remapper/palm_ir_poc.py --composite
+KillSignal=SIGTERM
+TimeoutStopSec=5
+Restart=no
+StandardOutput=append:/tmp/palm-ir-bridge.log
+StandardError=append:/tmp/palm-ir-bridge.log
+
+[Install]
+WantedBy=multi-user.target
