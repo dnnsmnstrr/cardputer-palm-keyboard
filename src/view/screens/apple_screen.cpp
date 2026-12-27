@@ -735,6 +735,16 @@ bool AppleScreen::handle_key(uint32_t key, bool long_pressed) {
         return true;
     }
 
+    if (key == LV_KEY_ESC) {
+        if (!status_.empty() || layer_fn_ || layer_actions_) {
+            status_.clear();
+            layer_fn_ = false;
+            layer_actions_ = false;
+            refresh();
+            return true;
+        }
+        return false;
+    }
     if (lower == 't') {
         test_mode_ = true;
         palm_state_seq_ = -1;
